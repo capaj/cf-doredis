@@ -4,6 +4,8 @@
 
 Run from the root of a Git checkout. Local benchmarks require no cloud credentials. The recorded host ran Linux x86-64 on a Ryzen 9 9900X, Bun 1.4.4, Node 24.2.0, Wrangler 4.175.0 and Miniflare 5.20261210.1. The Worker compatibility date is 2026-12-01. Use the lockfile. Do not mix local loopback latency with deployed latency.
 
+For **cf-radish versus Upstash from deployed Cloudflare Workers**, see the [six-location reproduction guide](worker/README.md) and [paired results](worker/results.md). The other remote drivers in this guide use a Bun client and answer a different question.
+
 ## Local reference and probes
 
 ```sh

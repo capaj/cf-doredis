@@ -1,0 +1,64 @@
+{
+  "from": "2026-12-17T15:29:00Z",
+  "to": "2026-12-17T15:38:00Z",
+  "queried": "2026-12-17T15:45:37.178Z",
+  "durableObjectsInvocationsAdaptiveGroups": [
+    {
+      "dimensions": {
+        "coloCode": "EWR",
+        "status": "success",
+        "type": "hibernation"
+      },
+      "quantiles": {
+        "cpuTimeP50": 278,
+        "cpuTimeP95": 691,
+        "cpuTimeP99": 1476,
+        "wallTimeP50": 2510,
+        "wallTimeP99": 73691
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 4270,
+        "wallTime": 30642466
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "EWR",
+        "status": "success",
+        "type": "http"
+      },
+      "quantiles": {
+        "cpuTimeP50": 462,
+        "cpuTimeP95": 1124,
+        "cpuTimeP99": 3060,
+        "wallTimeP50": 5461,
+        "wallTimeP99": 5993402
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 9221,
+        "wallTime": 2000225608
+      }
+    }
+  ],
+  "durableObjectsPeriodicGroups": [
+    {
+      "quantiles": {
+        "memoryUsageBytesP50": 2858664,
+        "memoryUsageBytesP99": 29054368
+      },
+      "sum": {
+        "activeTime": 81299317,
+        "cpuTime": 6946418,
+        "duration": 10.406312576,
+        "exceededCpuErrors": 0,
+        "exceededMemoryErrors": 0,
+        "inboundWebsocketMsgCount": 0,
+        "outboundWebsocketMsgCount": 4270,
+        "rowsRead": 44533,
+        "rowsWritten": 4325
+      }
+    }
+  ]
+}

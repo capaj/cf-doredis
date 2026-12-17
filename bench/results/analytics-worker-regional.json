@@ -1,0 +1,178 @@
+{
+  "from": "2026-12-17T15:39:00Z",
+  "to": "2026-12-17T15:44:00Z",
+  "queried": "2026-12-17T15:45:38.089Z",
+  "durableObjectsInvocationsAdaptiveGroups": [
+    {
+      "dimensions": {
+        "coloCode": "VIE",
+        "status": "success",
+        "type": "hibernation"
+      },
+      "quantiles": {
+        "cpuTimeP50": 480,
+        "cpuTimeP95": 1319,
+        "cpuTimeP99": 2355,
+        "wallTimeP50": 892,
+        "wallTimeP99": 18172
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 735,
+        "wallTime": 2503703
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "IAD",
+        "status": "success",
+        "type": "hibernation"
+      },
+      "quantiles": {
+        "cpuTimeP50": 253,
+        "cpuTimeP95": 574,
+        "cpuTimeP99": 852,
+        "wallTimeP50": 550,
+        "wallTimeP99": 15123
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 735,
+        "wallTime": 1979254
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "SIN",
+        "status": "success",
+        "type": "http"
+      },
+      "quantiles": {
+        "cpuTimeP50": 744,
+        "cpuTimeP95": 2158,
+        "cpuTimeP99": 4572,
+        "wallTimeP50": 968,
+        "wallTimeP99": 17761
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 230,
+        "wallTime": 464686
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "EWR",
+        "status": "success",
+        "type": "http"
+      },
+      "quantiles": {
+        "cpuTimeP50": 630,
+        "cpuTimeP95": 1829,
+        "cpuTimeP99": 3782,
+        "wallTimeP50": 822,
+        "wallTimeP99": 104373
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 230,
+        "wallTime": 1294037
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "SJC",
+        "status": "success",
+        "type": "http"
+      },
+      "quantiles": {
+        "cpuTimeP50": 1243,
+        "cpuTimeP95": 3644,
+        "cpuTimeP99": 6677,
+        "wallTimeP50": 1880,
+        "wallTimeP99": 79386
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 229,
+        "wallTime": 1316481
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "AMS",
+        "status": "success",
+        "type": "http"
+      },
+      "quantiles": {
+        "cpuTimeP50": 700,
+        "cpuTimeP95": 2210,
+        "cpuTimeP99": 3814,
+        "wallTimeP50": 900,
+        "wallTimeP99": 24044
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 227,
+        "wallTime": 561820
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "VIE",
+        "status": "success",
+        "type": "http"
+      },
+      "quantiles": {
+        "cpuTimeP50": 840,
+        "cpuTimeP95": 1818,
+        "cpuTimeP99": 4603,
+        "wallTimeP50": 1411,
+        "wallTimeP99": 883407
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 1596,
+        "wallTime": 91623797
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "IAD",
+        "status": "success",
+        "type": "http"
+      },
+      "quantiles": {
+        "cpuTimeP50": 431,
+        "cpuTimeP95": 1092,
+        "cpuTimeP99": 2737,
+        "wallTimeP50": 850,
+        "wallTimeP99": 303671
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 1596,
+        "wallTime": 34444132
+      }
+    }
+  ],
+  "durableObjectsPeriodicGroups": [
+    {
+      "quantiles": {
+        "memoryUsageBytesP50": 2381554,
+        "memoryUsageBytesP99": 11164103
+      },
+      "sum": {
+        "activeTime": 19366726,
+        "cpuTime": 3988869,
+        "duration": 2.4789409280000005,
+        "exceededCpuErrors": 0,
+        "exceededMemoryErrors": 0,
+        "inboundWebsocketMsgCount": 0,
+        "outboundWebsocketMsgCount": 1470,
+        "rowsRead": 19748,
+        "rowsWritten": 1915
+      }
+    }
+  ]
+}

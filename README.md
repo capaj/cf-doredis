@@ -11,6 +11,7 @@ Forked from [Dhravya/radish](https://github.com/Dhravya/radish/tree/98768e8124ca
 | [Client and REST guide](sdk/README.md) | API, batching, binary values, transactions and disconnect handling |
 | [Technical report](TECHNICAL.md) | Audit, architecture, measured results, correctness and remaining risks |
 | [Benchmarks](bench/README.md) | Reproduction instructions and raw measurements |
+| [Workers head-to-head](bench/worker/README.md) | Deployed cf-radish and Upstash latency, placement and transport comparisons |
 | [Lua experiment](lua/README.md) | Optional Lua 5.1 Wasm worker, limits, rebuild and tests |
 | [Progress journal](PROGRESS.md) | Decisions, verification and outstanding work |
 
