@@ -137,10 +137,12 @@ describe("expiry deadline range", () => {
     expect(r("PTTL", "k")).toBe(-1);
   });
 
-  test("the largest exactly representable deadline is accepted and read back whole", () => {
+  test("deadlines fit the JavaScript Date range used for alarm scheduling", () => {
     r("SET", "k", "v");
-    expect(r("PEXPIREAT", "k", String(Number.MAX_SAFE_INTEGER))).toBe(1);
-    expect(r("PTTL", "k")).toBe(Number.MAX_SAFE_INTEGER - clock);
+    expect(r("PEXPIREAT", "k", "8640000000000000")).toBe(1);
+    expect(r("PTTL", "k")).toBe(8.64e15 - clock);
+    expect(r("SET", "k", "new", "PXAT", "8640000000000001")).toBe("ERR invalid expire time in 'set' command");
+    expect(r("GET", "k")).toBe("v");
   });
 
   test("a deadline in the distant past still expires the key", () => {

@@ -1071,3 +1071,65 @@ describe("cold index priming", () => {
     expect(await world.send(peer, req("APPEND", "k1", "!"))).toBe(":2\r\n");
   });
 });
+
+describe("atomic changes and watches", () => {
+  test("a failed standalone MSET rolls back its prefix", async () => {
+    const world = new Fixture();
+    const peer = world.connect();
+    await world.send(peer,req("SET","a","old","PX","1000"));
+    world.sql.interrupt(/INSERT INTO meta/,1);
+    expect(await quietly(()=> world.send(peer, req("MSET","a","new","b","new")))).toBe("-ERR internal error\r\n");
+    world.sql.recover();
+    expect(await world.send(peer,req("GET","a"),req("GET","b"),req("PTTL","a"))).toBe("$3\r\nold\r\n$-1\r\n:1000\r\n");
+    expect(world.store.takeExpiry()).toBe(NOW+1000);
+  });
+
+  test("an EXEC rollback discards publications and restored session state survives hibernation", async () => {
+    const world = new Fixture();
+    const listener = world.connect(), writer = world.connect();
+    await world.send(listener, req("SUBSCRIBE","news"));
+    await world.send(writer,req("MULTI"),req("PUBLISH","news","rollback"),req("SUBSCRIBE","later"),req("SET","b","x"));
+    world.sql.interrupt(/INSERT INTO meta/);
+    expect(await quietly(()=> world.send(writer,req("EXEC")))).toBe("-ERR internal error\r\n");
+    world.sql.recover();
+    expect(listener.take()).toBe("");
+    world.hibernate();
+    expect(await world.send(writer,req("PUBLISH","later","absent"))).toBe(":0\r\n");
+  });
+
+  test("the instant a WATCHed deadline passes, EXEC aborts even before cleanup", async () => {
+    const world = new Fixture();
+    const peer = world.connect();
+    await world.send(peer,req("SET","k","old","PX","20"),req("WATCH","k"),req("MULTI"),req("SET","k","mine"));
+    world.hibernate();
+    await world.executor.message(peer,req("EXEC"),NOW+20);
+    expect(peer.take()).toBe("*-1\r\n");
+    await world.executor.message(peer,req("GET","k"),NOW+20);
+    expect(peer.take()).toBe("$-1\r\n");
+  });
+
+  test("failed conditional writes leave a watch clean", async () => {
+    const world = new Fixture();
+    const peer = world.connect(), writer = world.connect();
+    await world.send(peer,req("SET","k","old"),req("WATCH","k"),req("MULTI"),req("GET","k"));
+    await world.send(writer,req("SET","k","no","NX"),req("SET","k","no","NX","GET"),req("PERSIST","k"));
+    expect(await world.send(peer,req("EXEC"))).toBe("*1\r\n$3\r\nold\r\n");
+  });
+
+  test("binary key patterns preserve invalid UTF-8 bytes", async () => {
+    const world = new Fixture();
+    const p = world.connect();
+    await world.send(p,req("SET",raw(255,0),"a"),req("SET",raw(254,0),"b"));
+    expect(await world.send(p,req("KEYS",raw(255,42)))).toBe("*1\r\n$2\r\n\xff\0\r\n");
+  });
+
+  test("bound MGET and HMGET while building their replies", async () => {
+    const world = new Fixture();
+    const p = world.connect();
+    const data = new Uint8Array(1024*1024);
+    await world.send(p,req("SET","k",data),req("HSET","h","k",data));
+    const repeated = Array(80).fill("k");
+    expect(await world.send(p,req("MGET",...repeated))).toBe("-ERR MGET exceeds 8 MiB\r\n");
+    expect(await world.send(p,req("HMGET","h",...repeated))).toBe("-ERR HMGET exceeds 8 MiB\r\n");
+  });
+});

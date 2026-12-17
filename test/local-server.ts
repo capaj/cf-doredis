@@ -61,6 +61,7 @@ const peerFor = (socket: Socket): LocalPeer => {
 };
 
 const server = Bun.serve<SocketData, "/connect" | "/health">({
+  hostname: "127.0.0.1",
   port: PORT,
   fetch(request, srv) {
     const url = new URL(request.url);

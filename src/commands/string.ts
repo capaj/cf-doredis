@@ -1,5 +1,7 @@
 import { TABLE_META, TABLE_STRING, TYPE_TABLE, type SqlValue } from "../schema";
 import { asBytes } from "../store";
+import { MAX_RESPONSE_BYTES } from "../resp";
+import { MAX_DEADLINE_MS } from "../expiry";
 import {
   DECR_OVERFLOW,
   FLOAT_NAN_OR_INF,
@@ -22,6 +24,7 @@ import {
   OK,
   array,
   bulk,
+  error,
   integer,
   upper,
 } from "../types";
@@ -212,7 +215,7 @@ const absoluteDeadline = (
   const ms = inSeconds ? raw * MS_PER_SECOND : raw;
   const relativeToNow = opts.unit === "EX" || opts.unit === "PX";
   const at = relativeToNow ? ms + BigInt(now) : ms;
-  if (at > BigInt(Number.MAX_SAFE_INTEGER)) fail(invalidExpire(command));
+  if (at > MAX_DEADLINE_MS) fail(invalidExpire(command));
   return Number(at);
 };
 
@@ -321,8 +324,11 @@ const getex: CommandSpec["handler"] = (ctx, argv) => {
 
 const mget: CommandSpec["handler"] = (ctx, argv) => {
   const out: Reply[] = [];
+  let bytes = 0;
   for (let j = 1; j < argv.length; j++) {
     const value = readStringOrNilOnWrongType(ctx, argv[j] as Uint8Array);
+    bytes += value?.length ?? 0;
+    if (bytes > MAX_RESPONSE_BYTES) return error("ERR MGET exceeds 8 MiB");
     out.push(value === null ? NULL : bulk(value));
   }
   return array(out);

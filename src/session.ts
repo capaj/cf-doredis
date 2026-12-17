@@ -444,6 +444,12 @@ export class Session {
   }
 }
 
+interface Publication {
+  peer: Peer;
+  session: Session;
+  frame: Uint8Array;
+}
+
 export interface Peer {
   send(data: ArrayBuffer | ArrayBufferView | string): void;
   close(code?: number, reason?: string): void;
@@ -530,6 +536,8 @@ export class SessionExecutor {
   readonly #closed = new WeakSet<Peer>();
   readonly #tier: TierDeps | null;
   #watchersExist: boolean | null = null;
+  #publications: Publication[] | null = null;
+  #publicationBudget = MAX_RESPONSE_BYTES;
 
   constructor(host: Host) {
     this.#host = host;
@@ -689,13 +697,13 @@ export class SessionExecutor {
       }
 
       for (const reply of this.#run(session, argv, now)) {
-        const bytes = encodeReply(reply, session.conn.protocol);
-        remaining -= bytes.byteLength;
+        const size = sizeOf(reply, session.conn.protocol);
+        remaining -= size;
         if (remaining < 0) {
           fatal = error("ERR response exceeds 8 MiB. Commands may have executed");
           break;
         }
-        out.push(bytes);
+        out.push(encodeReply(reply, session.conn.protocol, size));
       }
       if (fatal) break;
       if (session.closing) break;
@@ -890,6 +898,13 @@ export class SessionExecutor {
     if (abortedByWatch) return NULL_ARRAY;
 
     const replies: Reply[] = [];
+    const conn = { ...session.conn };
+    const channels = new Map(session.channels);
+    const patterns = new Map(session.patterns);
+    const subscriptionBytes = session.subscriptionBytes;
+    const publications: Publication[] = [];
+    this.#publications = publications;
+    this.#publicationBudget = MAX_RESPONSE_BYTES;
     try {
       this.#host.atomically(() => {
         replies.length = 0;
@@ -903,8 +918,17 @@ export class SessionExecutor {
       });
     } catch (cause) {
       this.#host.store.rollback();
+      Object.assign(session.conn, conn);
+      session.channels.clear();
+      session.patterns.clear();
+      for (const [k,v] of channels) session.channels.set(k,v);
+      for (const [k,v] of patterns) session.patterns.set(k,v);
+      session.subscriptionBytes = subscriptionBytes;
       return internalErrorFor(cause);
+    } finally {
+      this.#publications = null;
     }
+    for (const {peer,session:recipient,frame} of publications) this.#deliver(peer, recipient, frame);
     return array(replies);
   }
 
@@ -942,12 +966,12 @@ export class SessionExecutor {
       conn: session.conn,
       commands: registry,
       onWrite: (name: string, args: Command, reply: Reply) => {
-        if (this.#mutated(name, args, reply)) this.#touchWatchers(name, args);
+        if (this.#watchersExist !== false && this.#mutated(name, args, reply)) this.#touchWatchers(name, args);
       },
     };
     const run = () => {
       const reply = dispatch(ctx, argv);
-      if (spec?.write && reply.kind !== "error" && this.#mutated(name, argv, reply)) {
+      if (spec?.write && this.#watchersExist !== false && reply.kind !== "error" && this.#mutated(name, argv, reply)) {
         this.#touchWatchers(name, argv);
       }
       if (session.conn.closeAfterReply) session.closing = true;
@@ -955,7 +979,8 @@ export class SessionExecutor {
     };
     if (insideTransaction) return run();
     try {
-      return spec?.write ? this.#host.atomically(run) : run();
+      const readOnly = !this.#tier && (name === "get" || name === "mget" || name === "ping");
+      return readOnly ? run() : this.#host.atomically(run);
     } catch (cause) {
       this.#host.store.rollback();
       return internalErrorFor(cause);
@@ -1048,15 +1073,20 @@ export class SessionExecutor {
       }
       if (frames.length === 0) continue;
 
+      const bytes = frames.reduce((n, frame) => n + sizeOf(frame,session.conn.protocol), 0);
+      if (this.#publications) {
+        this.#publicationBudget -= bytes;
+        if (this.#publicationBudget < 0) throw new RangeError("EXEC subscription output exceeds 8 MiB");
+      } else if (bytes > MAX_RESPONSE_BYTES) {
+        this.#drop(peer,session);
+        continue;
+      }
       const encoded = concatBytes(
         frames.map((frame) => encodeReply(frame, session.conn.protocol)),
       );
-      try {
-        peer.send(encoded);
-        delivered += frames.length;
-      } catch {
-        this.#drop(peer, session);
-      }
+      if (this.#publications) this.#publications.push({peer,session,frame:encoded});
+      else if (!this.#deliver(peer, session, encoded)) continue;
+      delivered += frames.length;
     }
 
     return delivered;

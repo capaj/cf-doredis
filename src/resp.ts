@@ -1,5 +1,5 @@
 import { type Command, type Reply, error as errorReply } from "./types";
-import { describeBytes } from "./errors";
+import { describeBytes, PROTO_MAX_BULK_LEN } from "./errors";
 import { formatDouble } from "./dtoa";
 
 export class ProtocolError extends Error {
@@ -22,8 +22,7 @@ const TOO_BIG_BULK_COUNT = "ERR Protocol error: too big bulk count string";
 const expectedDollar = (byte: number): string =>
   `ERR Protocol error: expected '$', got '${describeBytes(Uint8Array.of(byte))}'`;
 
-const MAX_BULK_LENGTH = 512 * 1024 * 1024;
-const MAX_MULTIBULK_COUNT = 1024 * 1024;
+const MAX_MULTIBULK_COUNT = 8192;
 const MAX_LINE_LENGTH = 64 * 1024;
 const INITIAL_CAPACITY = 16 * 1024;
 const COMPACT_THRESHOLD = 8 * 1024;
@@ -174,6 +173,7 @@ const splitInline = (line: Uint8Array): Uint8Array[] => {
     }
 
     args.push(Uint8Array.from(token));
+    if (args.length > MAX_MULTIBULK_COUNT) throw new ProtocolError(INVALID_MULTIBULK);
   }
 
   return args;
@@ -306,14 +306,16 @@ export class RequestDecoder {
     }
 
     const length = parseLength(header, INVALID_BULK);
-    if (length < 0 || length > MAX_BULK_LENGTH) throw new ProtocolError(INVALID_BULK);
+    if (length < 0 || length > PROTO_MAX_BULK_LEN) throw new ProtocolError(INVALID_BULK);
 
     if (this.#writeOffset - this.#readOffset < length + 2) {
       this.#readOffset = elementStart;
       return null;
     }
 
-    const payload = this.#buffer.slice(this.#readOffset, this.#readOffset + length);
+    const end = this.#readOffset + length;
+    if (this.#buffer[end] !== CR || this.#buffer[end + 1] !== LF) throw new ProtocolError(INVALID_BULK);
+    const payload = this.#buffer.slice(this.#readOffset, end);
     this.#readOffset += length + 2;
     return payload;
   }
@@ -323,6 +325,7 @@ export class RequestDecoder {
     const limit = this.#writeOffset - 1;
     for (let i = this.#readOffset; i < limit; i += 1) {
       if (buffer[i] !== CR || buffer[i + 1] !== LF) continue;
+      if (i - this.#readOffset > MAX_LINE_LENGTH) throw new ProtocolError(tooBigMessage);
       const line = buffer.subarray(this.#readOffset, i);
       this.#readOffset = i + 2;
       return line;
@@ -351,6 +354,7 @@ export class RequestDecoder {
 
     let stop = newline;
     if (stop > this.#readOffset && buffer[stop - 1] === CR) stop -= 1;
+    if (stop - this.#readOffset > MAX_LINE_LENGTH) throw new ProtocolError(TOO_BIG_INLINE);
     const line = buffer.subarray(this.#readOffset, stop);
     this.#readOffset = newline + 1;
     return splitInline(line);
@@ -616,8 +620,8 @@ const writeReply = (
   }
 };
 
-export function encodeReply(reply: Reply, version: ProtocolVersion): Uint8Array {
-  const out = new Uint8Array(sizeOf(reply, version));
+export function encodeReply(reply: Reply, version: ProtocolVersion, size = sizeOf(reply, version)): Uint8Array {
+  const out = new Uint8Array(size);
   const written = writeReply(out, 0, reply, version);
   if (written !== out.length) {
     throw new Error(`resp: encoded ${written} bytes into a ${out.length}-byte frame`);

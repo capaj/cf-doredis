@@ -1,0 +1,106 @@
+{
+  "runtime": "local workerd via TCP shim",
+  "reference": "Redis server v=7.4.11 malloc=libc bits=64 build=b0c841f0fe2261dd",
+  "commands": 2000,
+  "exactChecks": 33,
+  "compared": 20246,
+  "runs": [
+    {
+      "seed": 1,
+      "commandsRun": 2027,
+      "divergences": 0,
+      "relaxedHits": {
+        "RANDOMKEY": 11,
+        "PTTL": 3,
+        "SCAN": 8
+      }
+    },
+    {
+      "seed": 2,
+      "commandsRun": 2024,
+      "divergences": 0,
+      "relaxedHits": {
+        "SCAN": 13,
+        "RANDOMKEY": 10
+      }
+    },
+    {
+      "seed": 3,
+      "commandsRun": 2027,
+      "divergences": 0,
+      "relaxedHits": {
+        "RANDOMKEY": 8,
+        "PTTL": 2,
+        "SCAN": 8
+      }
+    },
+    {
+      "seed": 4,
+      "commandsRun": 2024,
+      "divergences": 0,
+      "relaxedHits": {
+        "SCAN": 7,
+        "RANDOMKEY": 12
+      }
+    },
+    {
+      "seed": 5,
+      "commandsRun": 2021,
+      "divergences": 0,
+      "relaxedHits": {
+        "RANDOMKEY": 15,
+        "SCAN": 10,
+        "PTTL": 1
+      }
+    },
+    {
+      "seed": 6,
+      "commandsRun": 2024,
+      "divergences": 0,
+      "relaxedHits": {
+        "RANDOMKEY": 9,
+        "SCAN": 9,
+        "SRANDMEMBER": 1,
+        "PTTL": 2
+      }
+    },
+    {
+      "seed": 7,
+      "commandsRun": 2024,
+      "divergences": 0,
+      "relaxedHits": {
+        "RANDOMKEY": 7,
+        "SCAN": 2
+      }
+    },
+    {
+      "seed": 8,
+      "commandsRun": 2027,
+      "divergences": 0,
+      "relaxedHits": {
+        "RANDOMKEY": 9,
+        "SCAN": 19,
+        "PTTL": 1
+      }
+    },
+    {
+      "seed": 9,
+      "commandsRun": 2021,
+      "divergences": 0,
+      "relaxedHits": {
+        "RANDOMKEY": 12,
+        "SCAN": 14,
+        "PTTL": 1
+      }
+    },
+    {
+      "seed": 10,
+      "commandsRun": 2027,
+      "divergences": 0,
+      "relaxedHits": {
+        "RANDOMKEY": 10,
+        "SCAN": 6
+      }
+    }
+  ]
+}

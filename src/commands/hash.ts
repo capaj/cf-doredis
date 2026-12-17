@@ -20,6 +20,7 @@ import {
   TABLE_SCAN_CURSOR,
 } from "../schema";
 import { asBytes, matchGlob } from "../store";
+import { MAX_RESPONSE_BYTES } from "../resp";
 import { addToCardinality, cardinality, dropKeyWhenEmpty } from "./cardinality";
 import {
   type CommandSpec,
@@ -320,8 +321,11 @@ const hmget: Handler = (ctx, argv) => {
   const key = argv[1]!;
   const exists = ctx.store.expectType(key, "hash");
   const out: Reply[] = [];
+  let bytes = 0;
   for (let i = 2; i < argv.length; i++) {
     const value = exists ? readField(ctx, key, argv[i]!) : null;
+    bytes += value?.length ?? 0;
+    if (bytes > MAX_RESPONSE_BYTES) return error("ERR HMGET exceeds 8 MiB");
     out.push(value === null ? NULL : bulk(value));
   }
   return array(out);

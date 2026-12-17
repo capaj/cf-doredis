@@ -138,10 +138,10 @@ const concat = (chunks: readonly Uint8Array[]): Uint8Array => {
   return out;
 };
 
-const encodeCommand = (argv: readonly string[]): Uint8Array => {
+const encodeCommand = (argv: readonly (string | Uint8Array)[]): Uint8Array => {
   const chunks: Uint8Array[] = [encoder.encode(`*${argv.length}\r\n`)];
   for (const arg of argv) {
-    const bytes = encoder.encode(arg);
+    const bytes = typeof arg === "string" ? encoder.encode(arg) : arg;
     chunks.push(encoder.encode(`$${bytes.byteLength}\r\n`), bytes, CRLF);
   }
   return concat(chunks);
@@ -580,8 +580,8 @@ const EDGE_CASE_VALUES = [
   "18446744073709551616",
   " leading",
   "trailing ",
-  "with nul",
-  " ",
+  "with\x00nul",
+  "\x00",
   "unicode-é中",
   "x".repeat(200),
 ] as const;
@@ -948,7 +948,7 @@ const describePolicies = (table: ReadonlyMap<string, RelaxedPolicy>): string[] =
   [...table].map(([name, policy]) => `    ${name.padEnd(13)} ${policy.why}`);
 
 const printBanner = (config: Config): void => {
-  console.log("dored differential test");
+  console.log("Radish differential test");
   console.log(`  reference    ${config.ref}`);
   console.log(`  subject      ${config.sut}`);
   console.log(`  seed         ${config.seed}`);
@@ -963,7 +963,7 @@ const printBanner = (config: Config): void => {
   console.log("");
 };
 
-const run = async (config: Config): Promise<Summary> => {
+export const compareRedis = async (config: Config): Promise<Summary> => {
   printBanner(config);
 
   const [ref, sut] = await Promise.all([
@@ -999,144 +999,61 @@ const run = async (config: Config): Promise<Summary> => {
   return runner.summary();
 };
 
-const USAGE = `dored differential test — diff raw RESP replies against a real redis-server
-
-  bun test/differential.ts [options]
-
-Options
-  --ref <host:port>        reference redis-server  (env REF, default localhost:6380)
-  --sut <host:port>        the shim under test     (env SUT, default localhost:6379)
-  --seed <n>               reproduce a run         (env SEED, default: random, printed)
-  --commands <n>           commands to generate    (env COMMANDS, default 2000)
-  --max-divergences <n>    stop after this many    (env MAX_DIVERGENCES, default 5)
-  --timeout <ms>           per-reply timeout       (env TIMEOUT_MS, default 5000)
-  --verbose                print every command
-  -h, --help               this text
-
-Start a reference server with:
-  docker run --rm -p 6380:6379 redis:7
-`;
-
-const DEFAULT_REF = "localhost:6380";
-const DEFAULT_SUT = "localhost:6379";
-const DEFAULT_COMMANDS = 2000;
-const DEFAULT_MAX_DIVERGENCES = 5;
-const DEFAULT_TIMEOUT_MS = 5000;
-const SEED_RANGE = 0xffffffff;
-
-const parseConfig = (argv: readonly string[]): Config => {
-  const env = Bun.env;
-  const nonNegativeInteger = (label: string, raw: string): number => {
-    const value = Number(raw);
-    if (!Number.isInteger(value) || value < 0) {
-      throw new Error(`${label} must be a non-negative integer, got ${raw}`);
-    }
-    return value;
+export async function compareEdges(reference: string, subject: string) {
+  const handles: Conn[] = [];
+  const pair = async () => {
+    const ref = await Conn.open("reference", reference);
+    handles.push(ref);
+    const sut = await Conn.open("subject", subject);
+    handles.push(sut);
+    return [ref,sut] as const;
   };
-
-  let ref = env.REF ?? DEFAULT_REF;
-  let sut = env.SUT ?? DEFAULT_SUT;
-  let seed =
-    env.SEED === undefined
-      ? (Math.random() * SEED_RANGE) >>> 0
-      : nonNegativeInteger("SEED", env.SEED);
-  let commands =
-    env.COMMANDS === undefined ? DEFAULT_COMMANDS : nonNegativeInteger("COMMANDS", env.COMMANDS);
-  let maxDivergences =
-    env.MAX_DIVERGENCES === undefined
-      ? DEFAULT_MAX_DIVERGENCES
-      : nonNegativeInteger("MAX_DIVERGENCES", env.MAX_DIVERGENCES);
-  let timeoutMs =
-    env.TIMEOUT_MS === undefined
-      ? DEFAULT_TIMEOUT_MS
-      : nonNegativeInteger("TIMEOUT_MS", env.TIMEOUT_MS);
-  let verbose = false;
-
-  for (let i = 0; i < argv.length; i++) {
-    const flag = argv[i];
-    const next = (): string => {
-      const value = argv[++i];
-      if (value === undefined) throw new Error(`${flag} needs a value`);
-      return value;
+  let checks = 0;
+  try {
+    const main = await pair(), other = await pair();
+    const check = async ([ref,sut]: typeof main, name: string, ...args: (string | Uint8Array)[]) => {
+      const bytes = encodeCommand([name, ...args]);
+      ref.write(bytes);
+      sut.write(bytes);
+      const [a,b] = await Promise.all([ref.readReply(5000),sut.readReply(5000)]);
+      if (!bytesEqual(a.raw,b.raw)) throw new Error(`Divergence at ${name} (check ${checks+1}): ${hex(a.raw).slice(0,200)} vs ${hex(b.raw).slice(0,200)}`);
+      checks++;
     };
-    switch (flag) {
-      case "--ref":
-        ref = next();
-        break;
-      case "--sut":
-        sut = next();
-        break;
-      case "--seed":
-        seed = nonNegativeInteger("--seed", next());
-        break;
-      case "--commands":
-        commands = nonNegativeInteger("--commands", next());
-        break;
-      case "--max-divergences":
-        maxDivergences = nonNegativeInteger("--max-divergences", next());
-        break;
-      case "--timeout":
-        timeoutMs = nonNegativeInteger("--timeout", next());
-        break;
-      case "--verbose":
-        verbose = true;
-        break;
-      case "-h":
-      case "--help":
-        console.log(USAGE);
-        process.exit(0);
-        break;
-      default:
-        throw new Error(`unknown option ${flag}`);
-    }
-  }
-
-  return { ref, sut, seed, commands, maxDivergences, timeoutMs, verbose };
-};
-
-const MILLIS_PER_SECOND = 1000;
-
-if (import.meta.main) {
-  let config: Config;
-  try {
-    config = parseConfig(Bun.argv.slice(2));
-  } catch (cause) {
-    console.error(`differential: ${cause instanceof Error ? cause.message : String(cause)}`);
-    console.error(USAGE);
-    process.exit(2);
-  }
-
-  const startedAt = performance.now();
-  let summary: Summary;
-  try {
-    summary = await run(config);
-  } catch (cause) {
-    console.error("");
-    console.error(`differential: ${cause instanceof Error ? cause.message : String(cause)}`);
-    console.error(`  reproduce with SEED=${config.seed}`);
-    process.exit(1);
-  }
-
-  const elapsed = ((performance.now() - startedAt) / MILLIS_PER_SECOND).toFixed(1);
-  console.log("");
-  console.log("summary");
-  console.log(`  commands     ${summary.commandsRun}`);
-  console.log(`  divergences  ${summary.divergences}`);
-  console.log(`  seed         ${config.seed}`);
-  console.log(`  elapsed      ${elapsed}s`);
-  if (summary.relaxedHits.size > 0) {
-    const used = [...summary.relaxedHits]
-      .sort((a, b) => b[1] - a[1])
-      .map(([name, count]) => `${name}x${count}`)
-      .join(" ");
-    console.log(`  relaxations  ${used}`);
-  }
-
-  if (summary.divergences > 0) {
-    console.log("");
-    console.log(`FAIL — ${summary.divergences} divergence(s); reproduce with SEED=${config.seed}`);
-    process.exit(1);
-  }
-  console.log("");
-  console.log(`PASS — ${summary.commandsRun} commands, replies byte-identical`);
+    await check(main,"FLUSHALL");
+    const key = Uint8Array.of(255,0,13,10);
+    await check(main,"SET",key,Uint8Array.from({length:65536},(_,i)=>i%256));
+    await check(main,"GET",key);
+    await check(main,"KEYS",Uint8Array.of(255,42));
+    await check(main,"SET","i","9223372036854775806");
+    await check(main,"INCR","i");
+    await check(main,"INCR","i");
+    await check(main,"GET","i");
+    await check(main,"SET","f","-9223372036854775808");
+    await check(main,"INCRBYFLOAT","f","0.1");
+    await check(main,"WATCH","i");
+    await check(other,"SET","i","bad","NX","GET");
+    await check(main,"MULTI");
+    await check(main,"GET","i");
+    await check(main,"EXEC");
+    await check(main,"WATCH","i");
+    await check(other,"SET","i","new");
+    await check(main,"MULTI");
+    await check(main,"DEL","i");
+    await check(main,"EXEC");
+    await check(main,"MULTI");
+    await check(main,"SET","a","committed");
+    await check(main,"INCR","i");
+    await check(main,"GET","a");
+    await check(main,"EXEC");
+    await check(main,"SET","exp","value","PX","200");
+    await check(main,"WATCH","exp");
+    await check(main,"MULTI");
+    await check(main,"SET","exp","mine");
+    await Bun.sleep(300);
+    await check(main,"EXEC");
+    await check(main,"GET","exp");
+    await check(main,"SET","exp","fresh","NX");
+    await check(main,"GET","exp");
+    return checks;
+  } finally { handles.forEach(c=>c.close()) }
 }

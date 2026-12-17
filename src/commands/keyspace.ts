@@ -1,5 +1,6 @@
 import { TABLE_META, TYPE_TABLE, type SqlValue } from "../schema";
 import { SCAN_CURSOR_EXPIRED, asBytes, matchGlob } from "../store";
+import { MAX_DEADLINE_MS } from "../expiry";
 import { NO_SUCH_KEY, SYNTAX, invalidExpire } from "../errors";
 import {
   type Command,
@@ -62,7 +63,6 @@ const MS_PER_SECOND = 1000;
 const HALF_SECOND_MS = 500;
 const MAX_EXPIRE_SECONDS = I64_MAX / 1000n;
 const MIN_EXPIRE_SECONDS = I64_MIN / 1000n;
-const LARGEST_EXACT_DEADLINE_MS = BigInt(Number.MAX_SAFE_INTEGER);
 
 const PAYLOAD_COLUMNS: Readonly<Record<Exclude<KeyType, "none">, string>> = {
   string: "val",
@@ -299,7 +299,7 @@ const applyExpire = (
   }
   if (when > I64_MAX - BigInt(basetime)) return invalidExpire(command);
   when += BigInt(basetime);
-  if (when > LARGEST_EXACT_DEADLINE_MS) return invalidExpire(command);
+  if (when > MAX_DEADLINE_MS) return invalidExpire(command);
 
   const key = argv[1] as Uint8Array;
   if (ctx.store.typeOf(key) === "none") return integer(0);

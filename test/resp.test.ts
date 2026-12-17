@@ -466,6 +466,9 @@ describe("RequestDecoder: protocol errors", () => {
   });
 
   test("bad bulk lengths", () => {
+    expect(push("*1\r\n$1048577\r\n")).toThrow("invalid bulk length");
+    expect(push("*1\r\n$4\r\nPINGxx")).toThrow("invalid bulk length");
+    expect(push("*8193\r\n")).toThrow("invalid multibulk length");
     expect(push("*1\r\n$-1\r\n")).toThrow("ERR Protocol error: invalid bulk length");
     expect(push("*1\r\n$abc\r\n")).toThrow("ERR Protocol error: invalid bulk length");
     expect(push("*1\r\n$536870913\r\n")).toThrow("ERR Protocol error: invalid bulk length");
@@ -487,6 +490,7 @@ describe("RequestDecoder: protocol errors", () => {
   });
 
   test("an inline line that never ends", () => {
+    expect(push("a".repeat(70_000) + "\r\n")).toThrow("too big inline request");
     expect(push("a".repeat(70_000))).toThrow("ERR Protocol error: too big inline request");
   });
 

@@ -2,6 +2,7 @@ import type { Store } from "./store";
 
 export const GC_BATCH = 128;
 export const GC_RESOLUTION_MS = 1000;
+export const MAX_DEADLINE_MS = 8_640_000_000_000_000n;
 
 interface AlarmStorage {
   getAlarm(): Promise<number | null>;
@@ -39,7 +40,7 @@ export class Expiry {
 
   #arm(at: number | null) {
     if (at === null) return;
-    const time = Math.min(8.64e15, Math.ceil(at / GC_RESOLUTION_MS) * GC_RESOLUTION_MS);
+    const time = Math.ceil(at / GC_RESOLUTION_MS) * GC_RESOLUTION_MS;
     if (this.#scheduled !== null && this.#scheduled <= time) return;
     this.#scheduled = time;
     if (this.meter) this.meter.setAlarms++;
