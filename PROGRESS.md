@@ -7,7 +7,7 @@
 - Confirmed unconditional MIN + setAlarm after every message with a pending TTL. Separate str and meta rows, unconditional expiry and eviction indexes, 15 tier triggers and unconditional tier DDL exist even with no bucket. R2 keys lack database namespacing. No deployment should bind a bucket.
 - Other risks include catching storage failures outside EXEC with no rollback, invalid UTF-8 glob collisions in command wrappers, unmatched WATCH semantics for expired keys and failed conditions, unbounded sweep and range responses, and using billed rowsWritten for logical delete counts on indexed tables. Bun fake SQLite reports only statement changes and has no read counter. Measure in workerd before deciding.
 
-Next up are instrumented baselines, native Workers bindings, schema and session changes, SDK/REST, differential and deployed verification and optional Lua.
+The subsequent entries record the baseline, optimization and verification.
 
 ### Baseline established
 
@@ -19,7 +19,7 @@ Ran `bun run baseline` on local workerd with pinned upstream engine, native adap
 - Rounded only physical collection to 1 s. Serve reads against exact deadlines, sweep at most 128 keys per alarm and advance a persistent alarm only if needed. Reconcile getAlarm with SQL on revival. WATCH saves deadlines. Wrap standalone writes and EXEC in transactionSync. Preserved binary patterns and fixed pipelined input ordering.
 - [Optimized local](bench/results/optimized.json) and [deployed](bench/results/deployed.json) probes agree on point reads (1 read, no write), inserts/overwrites and existing INCR (1 write), SET PX (2 SQL writes) and later GC (1 write). Count scheduling separately. Across 1,024 GETs with a TTL the optimized local run scheduled zero alarms. The original implementation scheduled 1,024.
 - First Redis 7.4.11 x86-64 seed failed on a large INCRBYFLOAT and diverged thereafter. Verified reference results directly. Default to the 64-bit x87 significand, retain binary128 tests. Ten seeds now pass with upstream comparison rules over the actual local workerd WS route. Built Redis 7.4.11 privately, avoiding the host Redis service.
-- Deployed temporary isolated Worker with a generated secret. Early instrumentation request returned a transient 404. Subsequent full run succeeded. 6 WS clients over 12 s each measured 240 GET/s individually and 3,751/s at 16 per pipeline. A new boot after 30 s idle kept queued EXEC, ID and alarm. Awaiting aggregate analytics. Handler clock stayed at 0 in synchronous code and cannot represent billable time. No invoice or capacity guarantee.
+- Deployed temporary isolated Worker with a generated secret. Early instrumentation request returned a transient 404. Subsequent full run succeeded. 6 WS clients over 12 s each measured 240 GET/s individually and 3,751/s at 16 per pipeline. A new boot after 30 s idle kept queued EXEC, ID and alarm. The later telemetry entry covers aggregate analytics. Handler clock stayed at 0 in synchronous code and cannot represent billable time. No invoice or capacity guarantee.
 
 ### Recovery and transaction hardening
 
@@ -40,3 +40,13 @@ The differential runner now owns both disposable servers and no longer defaults 
 The opt-in [Lua 5.1.5 Worker](lua/README.md) runs isolated fresh Wasm instances with only quota and command imports. Tested redis.call, redis.pcall, SHA caching, binary values, committed writes before Lua errors, rollback on storage failure and instruction/memory limits. Local workerd matched eight script replies, a write followed by an error and a digest with Redis. Sixty-four concurrent calls returned all expected counter values. Keep it disabled for untrusted users pending independent review and resource limits.
 
 The [SDK](sdk/README.md) and stock Upstash 1.41.1 client passed local workerd checks. Verified both transports, connection loss without mutation replay, typed replies, binary buffers, transaction isolation, conflicting selectors and scoped tokens across WS, REST and metrics. The default Worker and optional build both pass Wrangler dry runs.
+
+### Reproducing the results
+
+Reproduce with the [quick start](README.md) and [benchmark guide](bench/README.md). The last local checks passed 679 tests across 20 files, TypeScript, stock client and Lua integration, all ten Redis seeds and both Worker dry runs. The README example worked over the SDK and redis-cli. A shared workload generator allows bounded reproduction of any matrix cell against remote services. The new single-case driver was tested via local REST. The actual provider samples used the separate bounded drivers. A clean checkout needs the pinned Redis test build or a compatible binary.
+
+### Further testing
+
+1. Investigate the disconnected alarm sample, stale alarms and incomplete multi-object periodic telemetry.
+2. Run an approved longer, region-matched trial with arrival-rate control, a larger working set, p99 and queue monitoring. Test representative value sizes. Verify actual SQLite occupancy, point-in-time restore, export and deletion after failure.
+3. Enforce quotas before expensive deletes, range materialization, script calls, Pub/Sub fanout and reconnect churn. Limit session spills, close revoked sockets, test orphan cleanup and refine WATCH invalidation on multi-key no-ops. Keep legacy R2 and Lua off by default. There is no migration from legacy split storage.

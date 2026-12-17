@@ -2,4 +2,69 @@
 
 # cf-radish
 
-Created in [T3 Code](https://t3.codes).
+A Redis-compatible database prototype on Cloudflare. Each database lives in one SQLite-backed Durable Object. A TypeScript client speaks binary RESP over a persistent, hibernating WebSocket or uses the Upstash REST protocol over fetch.
+
+Forked from [Dhravya/radish](https://github.com/Dhravya/radish/tree/98768e8124ca24ec3f76211daa45290392f6eefa). [MIT](LICENSE) © 2024 Dhravya Shah. The optional Lua build includes [additional third-party notices](lua/THIRD_PARTY.txt).
+
+| Start here | What you will find |
+| --- | --- |
+| [Client and REST guide](sdk/README.md) | API, batching, binary values, transactions and disconnect handling |
+| [Technical report](TECHNICAL.md) | Audit, architecture, measured results, correctness and remaining risks |
+| [Benchmarks](bench/README.md) | Reproduction instructions and raw measurements |
+| [Lua experiment](lua/README.md) | Optional Lua 5.1 Wasm worker, limits, rebuild and tests |
+| [Progress journal](PROGRESS.md) | Decisions, verification and outstanding work |
+
+## Run locally
+
+Use Bun, Node for Wrangler, and Git. From a fresh checkout, create a local secret once. These commands start a local Worker with persistent SQLite state under `.wrangler`.
+
+```sh
+bun install --frozen-lockfile
+umask 077
+bun -e 'console.log("RADISH_AUTH_TOKEN=" + crypto.randomUUID())' > .dev.vars
+bun run dev
+```
+
+In a second terminal at the repository root, run the following. The two initial commands share one WebSocket message and execute in order.
+
+```sh
+bun --env-file=.dev.vars -e '
+  import { Redis } from "./sdk"
+  const db = new Redis({
+    url: "http://127.0.0.1:1337",
+    token: Bun.env.RADISH_AUTH_TOKEN,
+    db: "demo"
+  })
+  console.log(await Promise.all([db.set("page", {count: 1}, {ex: 60}), db.get("page")]))
+  console.log(await db.multi().incr("hits").expire("hits", 60, "NX").exec())
+  db.close()
+'
+```
+
+Set `transport: "rest"` to use HTTP. A stock `@upstash/redis` client can use the base URL `http://127.0.0.1:1337/db/demo` with the same token and `retry: false`. For `redis-cli`, start a loopback TCP bridge with `bun --env-file=.dev.vars shim/tcp-shim.ts --upstream 'http://127.0.0.1:1337/connect?db=demo' --port 16379` and run `redis-cli -p 16379 GET page`. The bridge authenticates upstream on behalf of every local TCP client. Keep its port private.
+
+## Deploy an isolated test database
+
+Authenticate Wrangler to your own Cloudflare account. Use a fresh Worker name and **a new namespace**. No R2, dashboard, billing or control plane is required. The provided [configuration](wrangler.jsonc) migrates a new SQLite class. It refuses to open upstream split string tables. Never point it at legacy data without a verified export and restore.
+
+```sh
+bun run wrangler deploy --dry-run
+bun run deploy --name your-unique-radish-test --secrets-file .dev.vars
+```
+
+Use the deployed HTTPS origin as `url`. Treat the secret file as private and include only the intended deployment secret. `RADISH_AUTH_TOKEN` authorizes **all** names, including destructive commands and database creation. For separate databases use a secret named `RADISH_DATABASE_TOKENS` containing a JSON object mapping allowed names to distinct random tokens. This replaces global access. For example, the value can be `{"cache":"<random-token-a>","sessions":"<random-token-b>"}` with the placeholders replaced. The router authenticates before resolving the object. Only `/health` is public. Benchmark counters require `RADISH_METRICS=1` and authentication.
+
+Restrict this prototype to trusted clients and disposable data. Token changes affect new requests and upgrades. Existing sockets can stay authorized. There are no built-in quotas, perimeter abuse controls or tested recovery guarantees. Keep the optional scripting build isolated.
+
+## Verify
+
+```sh
+bun run typecheck
+bun run test
+bun run build:redis
+bun run integration
+bun run diff
+bun run bench
+```
+
+The optional reference build uses fetch, tar, make and a C compiler. It verifies a pinned Redis 7.4.11 archive and stays in the ignored `.bench` directory. Alternatively, supply a compatible executable via `REDIS_SERVER`. Tests start private loopback processes. Paid runs require separate credentials and explicit flags described in the [benchmark guide](bench/README.md).

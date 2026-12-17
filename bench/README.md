@@ -65,6 +65,18 @@ Check the health endpoint and allow deployment propagation before starting. Use 
 
 For the optional Upstash test set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` for a disposable database and run `bun bench/upstash.ts --bounded`. The included sample used a temporary free endpoint obtained from [Upstash](https://upstash.com/pricing/redis). No customer data or credentials are recorded. The Upstash and Cloudflare paths were not region-matched. The full Cartesian grid runs locally only.
 
+### Select a single case
+
+The [single-case runner](remote-case.ts) shares the local [workload generator](workloads.ts). It takes a target, workload, value bytes, read percentage, concurrency and mode from any of the 424 rows. Use a disposable database. It generates unique key names, never flushes the database and tries to delete those keys on exit. An interrupted run can leave synthetic data. This runner prints results to stdout. Only the local REST route was exercised with this additional driver.
+
+```sh
+bun bench/remote-case.ts local-rest mix 256 99 10 auto --bounded
+bun bench/remote-case.ts upstash api 4096 99 10 pipeline --bounded
+bun bench/remote-case.ts cloudflare mix 1024 90 50 single --bounded
+```
+
+Use the corresponding environment variables above. `local-rest` launches a disposable local Worker on port 18429. `upstash` uses REST and `cloudflare` uses WebSockets. The maximum is 1,000 timed logical commands plus at most 100 client pings, 16 seed writes and one cleanup DEL. Allow for transaction controls on the wire. Set `N` to a multiple of 100 between 100 and 1,000 to request a smaller case, subject to the same minimum for concurrency as the local matrix. REST single and manual modes use one SDK client per concurrent caller to avoid serializing HTTP requests. Automatic mode uses one shared client. The Cloudflare case uses one socket. Keep deployment location and client geography consistent for comparisons.
+
 ### Analytics and cleanup
 
 Before deletion, record the test namespace ID from Cloudflare. Query only that namespace using `CLOUDFLARE_ACCOUNT_ID` and `RADISH_NAMESPACE_ID` with a read-capable `CLOUDFLARE_API_TOKEN` or a Wrangler login. The [analytics helper](analytics.ts) accepts inclusive start and exclusive end timestamps and omits credentials and identifiers from output.
