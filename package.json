@@ -12,6 +12,8 @@
     "shim": "bun shim/tcp-shim.ts",
     "test": "bun test ./test ./sdk ./lua",
     "typecheck": "tsc --noEmit",
+    "integration": "bun test/sdk-workerd.ts && bun lua/check.ts",
+    "build:redis": "bun bench/build-redis.ts",
     "diff": "bun bench/differential.ts",
     "bench": "bun bench/run.ts",
     "baseline": "bun bench/baseline.ts"

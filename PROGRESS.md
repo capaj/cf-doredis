@@ -34,3 +34,9 @@ The differential runner now owns both disposable servers and no longer defaults 
 - Deployed 4 KiB cache workload completed 24,000 commands at 99% reads, 1,155/s. Measured 240 writes and 24,000 reads. The 257-expiry burst drained in three alarms. A controlled 256 B test on a single object reached the 96,000-command cap in 46.33 seconds. Cloudflare reported 1.1868 GB-s, 7.118 CPU seconds and 989 writes including setup and deletion. The wider pilot had an adaptive clientDisconnected alarm sample and its periodic totals did not fully reconcile. No timed client errors. No invoice or saturation test.
 - Deployed SQLite grew 4.57× for 1 KiB values. Local rowid reduced growth to 1.36× but added a billed insert. Test with representative value sizes.
 - Confirmed deletion of the isolated benchmark Worker and disappearance of its namespace. Removed local temporary tokens. The unclaimed Upstash instance has automatic expiry.
+
+### Optional scripting and client validation
+
+The opt-in [Lua 5.1.5 Worker](lua/README.md) runs isolated fresh Wasm instances with only quota and command imports. Tested redis.call, redis.pcall, SHA caching, binary values, committed writes before Lua errors, rollback on storage failure and instruction/memory limits. Local workerd matched eight script replies, a write followed by an error and a digest with Redis. Sixty-four concurrent calls returned all expected counter values. Keep it disabled for untrusted users pending independent review and resource limits.
+
+The [SDK](sdk/README.md) and stock Upstash 1.41.1 client passed local workerd checks. Verified both transports, connection loss without mutation replay, typed replies, binary buffers, transaction isolation, conflicting selectors and scoped tokens across WS, REST and metrics. The default Worker and optional build both pass Wrangler dry runs.

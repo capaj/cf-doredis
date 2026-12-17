@@ -42,3 +42,21 @@ try {
   beta.close();
   await stop();
 }
+
+const scoped = await local("optimized", Number(Bun.env.RADISH_SDK_PORT ?? 19385), true);
+const owner = new Redis({...scoped, db:"alpha"});
+const other = new Redis({...scoped, db:"beta"});
+try {
+  assert.equal(await owner.set("same","alpha only"),"OK");
+  await assert.rejects(other.get("same"));
+  const headers = {authorization:"Bearer " + scoped.token};
+  for (const path of ["/db/beta/get/same", "/get/same?db=unknown", "/_metrics?db=beta", "/get/same?db=constructor"]) {
+    assert.equal((await fetch(scoped.url + path,{headers})).status,401);
+  }
+  assert.equal((await fetch(scoped.url+"/db/alpha/get/same",{headers})).status,200);
+  console.log("Scoped tokens isolate WebSocket, REST and metrics access");
+} finally {
+  owner.close();
+  other.close();
+  await scoped.stop();
+}
