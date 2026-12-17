@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { FakeSqlStorage } from "./sqlite-adapter";
-import { applySchema, type SqlBinding, type SqlCursor, type SqlRow, type SqlRowShape, type SqlStorage } from "../src/schema";
+import { type SqlBinding, type SqlCursor, type SqlRow, type SqlRowShape, type SqlStorage } from "../src/schema";
 import { Store } from "../src/store";
 import { inMemoryColdBucket, type InMemoryColdBucket } from "../src/tier/bucket";
 import type { TierPolicy } from "../src/tier/engine";
@@ -153,8 +153,7 @@ class Fixture {
   executor: SessionExecutor;
 
   constructor(tiered = false) {
-    applySchema(this.sql);
-    this.store = new Store(this.sql);
+    this.store = new Store(this.sql, Date.now, tiered);
     this.bucket = inMemoryColdBucket();
     this.host = {
       sql: this.sql,
@@ -780,7 +779,7 @@ describe("failure boundaries", () => {
     const world = new Fixture();
     const peer = world.connect();
 
-    world.sql.interrupt(/INSERT OR REPLACE INTO str/);
+    world.sql.interrupt(/INSERT INTO meta/);
     const reply = await quietly(() => world.send(peer, req("SET", "k", "v")));
     world.sql.recover();
 
@@ -795,7 +794,7 @@ describe("failure boundaries", () => {
 
     await world.send(peer, req("MULTI"), req("SET", "a", "1"), req("SET", "b", "2"));
 
-    world.sql.interrupt(/INSERT OR REPLACE INTO str/, 1);
+    world.sql.interrupt(/INSERT INTO meta/, 1);
     const reply = await quietly(() => world.send(peer, req("EXEC")));
     world.sql.recover();
 
@@ -821,7 +820,7 @@ describe("failure boundaries", () => {
     const peer = world.connect();
 
     await world.send(peer, req("MULTI"), req("SET", "a", "1"));
-    world.sql.interrupt(/INSERT OR REPLACE INTO str/);
+    world.sql.interrupt(/INSERT INTO meta/);
     await quietly(() => world.send(peer, req("EXEC")));
     world.sql.recover();
 

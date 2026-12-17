@@ -1,5 +1,5 @@
 import { TABLE_META, TYPE_TABLE, type SqlValue } from "../schema";
-import { SCAN_CURSOR_EXPIRED, asBytes, globToRegExp } from "../store";
+import { SCAN_CURSOR_EXPIRED, asBytes, matchGlob } from "../store";
 import { NO_SUCH_KEY, SYNTAX, invalidExpire } from "../errors";
 import {
   type Command,
@@ -105,10 +105,10 @@ const liveKeys = (ctx: Ctx): Uint8Array[] => {
 };
 
 const keys: CommandSpec["handler"] = (ctx, argv) => {
-  const pattern = globToRegExp(decodeUtf8(argv[1] as Uint8Array));
+  const pattern = argv[1]!;
   const out: Reply[] = [];
   for (const key of liveKeys(ctx)) {
-    if (pattern.test(decodeUtf8(key))) out.push(bulk(key));
+    if (matchGlob(pattern, key)) out.push(bulk(key));
   }
   return array(out);
 };
@@ -118,7 +118,7 @@ const scan: CommandSpec["handler"] = (ctx, argv) => {
   if (cursor === null) return INVALID_CURSOR;
 
   let count = DEFAULT_SCAN_COUNT;
-  let match: string | undefined;
+  let match: Uint8Array | undefined;
   let want: KeyType | undefined;
 
   for (let j = 2; j < argv.length; j++) {
@@ -130,7 +130,7 @@ const scan: CommandSpec["handler"] = (ctx, argv) => {
       count = argIndex(next);
       if (count < 1) return SYNTAX;
     } else if (opt === "MATCH") {
-      match = decodeUtf8(next);
+      match = next;
     } else if (opt === "TYPE") {
       want = decodeUtf8(next).toLowerCase() as KeyType;
     } else return SYNTAX;
@@ -164,6 +164,13 @@ const moveKey = (
   deadline: number | null,
 ): void => {
   ctx.store.drop(to);
+  if (!ctx.store.tiered) {
+    if (type !== "string") ctx.sql.exec(`UPDATE ${TYPE_TABLE[type]} SET key = ? WHERE key = ?`, to, from);
+    ctx.sql.exec("UPDATE meta SET key = ? WHERE key = ?", to, from);
+    ctx.store.forget(from);
+    ctx.store.forget(to);
+    return;
+  }
   ctx.sql.exec(`UPDATE ${TYPE_TABLE[type]} SET key = ? WHERE key = ?`, to, from);
   ctx.store.untrack(from);
   ctx.store.track(to, type);
@@ -208,6 +215,11 @@ const copy: CommandSpec["handler"] = (ctx, argv) => {
     ctx.store.drop(to);
   }
 
+  if (!ctx.store.tiered && type === "string") {
+    ctx.sql.exec("INSERT INTO meta (key, type, val, expire_at) SELECT ?, type, val, expire_at FROM meta WHERE key = ?", to, from);
+    ctx.store.forget(to);
+    return integer(1);
+  }
   const table = TYPE_TABLE[type];
   const payload = PAYLOAD_COLUMNS[type];
   ctx.sql.exec(

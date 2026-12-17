@@ -52,7 +52,7 @@ export const DATA_TABLES: readonly string[] = [
   TABLE_ZSET,
 ];
 
-export const SCHEMA: readonly string[] = [
+const TIER_TABLES = [
   `CREATE TABLE IF NOT EXISTS ${TABLE_META} (
      key BLOB PRIMARY KEY,
      type TEXT NOT NULL,
@@ -70,6 +70,9 @@ export const SCHEMA: readonly string[] = [
      val BLOB NOT NULL
    ) WITHOUT ROWID`,
 
+];
+
+const COMMON_TABLES = [
   `CREATE TABLE IF NOT EXISTS ${TABLE_HASH} (
      key BLOB,
      field BLOB,
@@ -145,8 +148,28 @@ const TIER_SCHEMA: readonly string[] = [
   ]),
 ];
 
-export const applySchema = (sql: SqlStorage): void => {
-  for (const statement of SCHEMA) sql.exec(statement);
+export const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS meta (
+     key BLOB PRIMARY KEY,
+     type TEXT NOT NULL,
+     expire_at INTEGER,
+     card INTEGER,
+     val BLOB
+   ) WITHOUT ROWID`,
+  "CREATE INDEX IF NOT EXISTS meta_expire ON meta(expire_at) WHERE expire_at IS NOT NULL",
+  ...COMMON_TABLES,
+];
+
+export const applySchema = (sql: SqlStorage, tiered = false): void => {
+  if (!tiered) {
+    const existing = sql.exec<{sql: string}>("SELECT sql FROM sqlite_master WHERE name = 'meta'").toArray()[0];
+    if (existing && !/\bval BLOB\b/i.test(existing.sql)) {
+      throw new Error("Legacy split tables require export to a fresh namespace before disabling tiering");
+    }
+    for (const statement of SCHEMA) sql.exec(statement);
+    return;
+  }
+  for (const statement of [...TIER_TABLES, ...COMMON_TABLES]) sql.exec(statement);
   for (const statement of COLUMNS_ADDED_TO_EXISTING_META) {
     try {
       sql.exec(statement);

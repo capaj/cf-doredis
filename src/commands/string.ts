@@ -62,7 +62,7 @@ interface LiveStringRow {
 const liveRow = (ctx: Ctx, key: Uint8Array): LiveStringRow | null =>
   ctx.store.liveRow<{ val: SqlValue }>(
     key,
-    `(SELECT val FROM ${TABLE_STRING} WHERE ${TABLE_STRING}.key = ${TABLE_META}.key) AS val`,
+    ctx.store.tiered ? `(SELECT val FROM ${TABLE_STRING} WHERE ${TABLE_STRING}.key = ${TABLE_META}.key) AS val` : "val",
   ) ?? null;
 
 const readString = (ctx: Ctx, key: Uint8Array): Uint8Array | null => {
@@ -82,7 +82,7 @@ type TtlDisposition = "keep" | "discard";
 
 const replaceStringRow = (ctx: Ctx, key: Uint8Array, value: Uint8Array): void => {
   rejectOversizedValue(value.length);
-  ctx.sql.exec(`INSERT OR REPLACE INTO ${TABLE_STRING} (key, val) VALUES (?, ?)`, key, value);
+  ctx.sql.exec(`INSERT INTO ${TABLE_STRING} (key, val) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET val = excluded.val`, key, value);
 };
 
 const dropRowsOfOtherTypes = (ctx: Ctx, key: Uint8Array, previous: KeyType): void => {
@@ -96,25 +96,32 @@ const becomeString = (
   key: Uint8Array,
   value: Uint8Array,
   ttl: TtlDisposition,
+  deadline: number | null = null,
 ): void => {
   const previous = ctx.store.typeOf(key);
+  rejectOversizedValue(value.length);
+  if (deadline !== null && deadline <= ctx.now) {
+    ctx.store.drop(key);
+    return;
+  }
+  if (!ctx.store.tiered) {
+    ctx.store.putString(key, value, ttl === "keep" ? ctx.store.deadlineOf(key) : deadline, previous);
+    return;
+  }
   replaceStringRow(ctx, key, value);
   dropRowsOfOtherTypes(ctx, key, previous);
   ctx.store.track(key, "string");
-  if (ttl === "discard") ctx.store.persist(key);
+  if (deadline !== null) ctx.store.expireAt(key, deadline);
+  else if (ttl === "discard") ctx.store.persist(key);
 };
 
 const setDiscardingTtl = (ctx: Ctx, key: Uint8Array, value: Uint8Array): void => {
   becomeString(ctx, key, value, "discard");
 };
 
-const setKeepingTtl = (ctx: Ctx, key: Uint8Array, value: Uint8Array): void => {
-  becomeString(ctx, key, value, "keep");
-};
-
 const editInPlace = (ctx: Ctx, key: Uint8Array, value: Uint8Array): void => {
   rejectOversizedValue(value.length);
-  ctx.sql.exec(`UPDATE ${TABLE_STRING} SET val = ? WHERE key = ?`, value, key);
+  ctx.sql.exec(`UPDATE ${ctx.store.tiered ? TABLE_STRING : TABLE_META} SET val = ? WHERE key = ?`, value, key);
 };
 
 const mutate = (ctx: Ctx, key: Uint8Array, exists: boolean, value: Uint8Array): void => {
@@ -205,7 +212,7 @@ const absoluteDeadline = (
   const ms = inSeconds ? raw * MS_PER_SECOND : raw;
   const relativeToNow = opts.unit === "EX" || opts.unit === "PX";
   const at = relativeToNow ? ms + BigInt(now) : ms;
-  if (at > I64_MAX) fail(invalidExpire(command));
+  if (at > BigInt(Number.MAX_SAFE_INTEGER)) fail(invalidExpire(command));
   return Number(at);
 };
 
@@ -236,9 +243,7 @@ const applySet = (
     return opts.get ? previousReply : onAbort;
   }
 
-  if (opts.keepTtl) setKeepingTtl(ctx, key, value);
-  else setDiscardingTtl(ctx, key, value);
-  if (deadline !== null) ctx.store.expireAt(key, deadline);
+  becomeString(ctx, key, value, opts.keepTtl ? "keep" : "discard", deadline);
 
   return opts.get ? previousReply : onOk;
 };
@@ -409,13 +414,13 @@ const decrby: CommandSpec["handler"] = (ctx, argv) => {
   return incrDecr(ctx, argv[1] as Uint8Array, -by);
 };
 
-const argLongDouble = (bytes: Uint8Array): LongDouble => toLongDouble(bytes) ?? fail(NOT_FLOAT);
+const argLongDouble = (ctx: Ctx, bytes: Uint8Array): LongDouble => toLongDouble(bytes, ctx.floatBits) ?? fail(NOT_FLOAT);
 
 const incrbyfloat: CommandSpec["handler"] = (ctx, argv) => {
   const key = argv[1] as Uint8Array;
   const current = readString(ctx, key);
-  const value = current === null ? LONG_DOUBLE_ZERO : argLongDouble(current);
-  const next = addLongDouble(value, argLongDouble(argv[2] as Uint8Array));
+  const value = current === null ? LONG_DOUBLE_ZERO : argLongDouble(ctx, current);
+  const next = addLongDouble(value, argLongDouble(ctx, argv[2] as Uint8Array), ctx.floatBits);
   if (next === null) return FLOAT_NAN_OR_INF;
 
   const rendered = ascii(formatLongDouble(next));

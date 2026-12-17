@@ -100,7 +100,7 @@ describe("a failed write never destroys what it was replacing", () => {
   test("SET keeps the old string when its insert fails", () => {
     run("SET", "k", "old");
 
-    sql.failOn(/INSERT OR REPLACE INTO str/);
+    sql.failOn(/INSERT INTO meta/);
     expect(() => run("SET", "k", "replacement")).toThrow(StorageFailure);
     sql.repair();
 
@@ -111,7 +111,7 @@ describe("a failed write never destroys what it was replacing", () => {
   test("SET over another type keeps that type when its insert fails", () => {
     run("SADD", "s", "x");
 
-    sql.failOn(/INSERT OR REPLACE INTO str/);
+    sql.failOn(/INSERT INTO meta/);
     expect(() => run("SET", "s", "replacement")).toThrow(StorageFailure);
     sql.repair();
 
@@ -122,7 +122,7 @@ describe("a failed write never destroys what it was replacing", () => {
   test("APPEND keeps the old string when its update fails", () => {
     run("SET", "k", "old");
 
-    sql.failOn(/UPDATE str/);
+    sql.failOn(/UPDATE meta/);
     expect(() => run("APPEND", "k", "-more")).toThrow(StorageFailure);
     sql.repair();
 
@@ -150,7 +150,7 @@ describe("a failed write never destroys what it was replacing", () => {
     const logged = spyOn(console, "error").mockImplementation(() => {});
     run("SET", "k", "old");
 
-    sql.failOn(/INSERT OR REPLACE INTO str/);
+    sql.failOn(/INSERT INTO meta/);
     const reply = dispatchOutsideTransaction(ctx, argv(["SET", "k", "replacement"]));
     sql.repair();
     logged.mockRestore();
@@ -167,7 +167,7 @@ describe("an enclosing transaction sees the failure it needs to roll back", () =
     expect(() =>
       transactionSync(() => {
         dispatch(ctx, argv(["SET", "sibling", "written"]));
-        sql.failOn(/INSERT OR REPLACE INTO str/);
+        sql.failOn(/INSERT INTO meta/);
         dispatch(ctx, argv(["SET", "k", "replacement"]));
       }),
     ).toThrow(StorageFailure);

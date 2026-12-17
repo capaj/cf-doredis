@@ -14,6 +14,8 @@ export interface ConnState {
 
 export interface Ctx {
   readonly store: Store;
+  readonly floatBits?: 64 | 113;
+  readonly onWrite?: (name: string, argv: Command, reply: Reply) => void;
   readonly sql: SqlStorage;
   readonly now: number;
   readonly conn: ConnState;
@@ -137,6 +139,7 @@ const HUMAN_FRACTION_DIGITS = 17;
 const HUMAN_SCALE = 10n ** 17n;
 
 export const toI64 = (bytes: Uint8Array): bigint | null => {
+  if (bytes.length > 20) return null;
   const text = decodeUtf8(bytes);
   if (!STRING2LL.test(text)) return null;
   const value = BigInt(text);
@@ -190,9 +193,9 @@ export const toDouble = (bytes: Uint8Array): number | null => {
 
 export const argDouble = (bytes: Uint8Array): number => toDouble(bytes) ?? fail(NOT_FLOAT);
 
-const QUAD_SIGNIFICAND_BITS = 113;
-const QUAD_MAX_EXPONENT = 16383;
-const QUAD_MIN_NORMAL_EXPONENT = -16382;
+const X87_SIGNIFICAND_BITS = 64;
+const LONG_DOUBLE_MAX_EXPONENT = 16383;
+const LONG_DOUBLE_MIN_NORMAL_EXPONENT = -16382;
 const DECIMAL_MAGNITUDE_LIMIT = 5000;
 
 export interface LongDouble {
@@ -244,13 +247,13 @@ const roundQuotient = (num: bigint, den: bigint, bits: number): Scaled => {
 
 type Rounded = LongDouble | "overflowed" | "underflowed";
 
-const roundToLongDouble = (negative: boolean, num: bigint, den: bigint): Rounded => {
-  let scaled = roundQuotient(num, den, QUAD_SIGNIFICAND_BITS);
-  const unbiased = scaled.exponent + QUAD_SIGNIFICAND_BITS - 1;
-  if (unbiased > QUAD_MAX_EXPONENT) return "overflowed";
+const roundToLongDouble = (negative: boolean, num: bigint, den: bigint, precision: number): Rounded => {
+  let scaled = roundQuotient(num, den, precision);
+  const unbiased = scaled.exponent + precision - 1;
+  if (unbiased > LONG_DOUBLE_MAX_EXPONENT) return "overflowed";
 
-  if (unbiased < QUAD_MIN_NORMAL_EXPONENT) {
-    const bits = QUAD_SIGNIFICAND_BITS - (QUAD_MIN_NORMAL_EXPONENT - unbiased);
+  if (unbiased < LONG_DOUBLE_MIN_NORMAL_EXPONENT) {
+    const bits = precision - (LONG_DOUBLE_MIN_NORMAL_EXPONENT - unbiased);
     if (bits <= 0) return "underflowed";
     scaled = roundQuotient(num, den, bits);
     if (scaled.significand === 0n) return "underflowed";
@@ -262,7 +265,7 @@ const roundToLongDouble = (negative: boolean, num: bigint, den: bigint): Rounded
 const scaleToRatio = (digits: bigint, scale: number): readonly [bigint, bigint] =>
   scale >= 0 ? [digits * 10n ** BigInt(scale), 1n] : [digits, 10n ** BigInt(-scale)];
 
-export const toLongDouble = (bytes: Uint8Array): LongDouble | null => {
+export const toLongDouble = (bytes: Uint8Array, precision = X87_SIGNIFICAND_BITS): LongDouble | null => {
   const text = decodeUtf8(bytes);
   if (INFINITY_LITERAL.test(text)) {
     return { negative: text.startsWith("-"), significand: 0n, exponent: 0, infinite: true };
@@ -276,11 +279,11 @@ export const toLongDouble = (bytes: Uint8Array): LongDouble | null => {
   if (magnitude > DECIMAL_MAGNITUDE_LIMIT || magnitude < -DECIMAL_MAGNITUDE_LIMIT) return null;
 
   const [num, den] = scaleToRatio(decimal.digits, decimal.scale);
-  const rounded = roundToLongDouble(decimal.negative, num, den);
+  const rounded = roundToLongDouble(decimal.negative, num, den, precision);
   return typeof rounded === "string" ? null : rounded;
 };
 
-export const addLongDouble = (a: LongDouble, b: LongDouble): LongDouble | null => {
+export const addLongDouble = (a: LongDouble, b: LongDouble, precision = X87_SIGNIFICAND_BITS): LongDouble | null => {
   if (a.infinite || b.infinite) return null;
   if (a.significand === 0n) return b;
   if (b.significand === 0n) return a;
@@ -297,7 +300,7 @@ export const addLongDouble = (a: LongDouble, b: LongDouble): LongDouble | null =
       ? [(negative ? -sum : sum) << BigInt(exponent), 1n]
       : [negative ? -sum : sum, 1n << BigInt(-exponent)];
 
-  const rounded = roundToLongDouble(negative, num as bigint, den as bigint);
+  const rounded = roundToLongDouble(negative, num as bigint, den as bigint, precision);
   if (rounded === "overflowed") return null;
   if (rounded === "underflowed") return LONG_DOUBLE_ZERO;
   return rounded;

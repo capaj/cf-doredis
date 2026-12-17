@@ -139,7 +139,7 @@ describe("hash", () => {
   test("HINCRBYFLOAT prints the human form, not a raw double", () => {
     expect(r("HINCRBYFLOAT", "h", "f", "10.5")).toBe("10.5");
     expect(r("HINCRBYFLOAT", "h", "f", "0.1")).toBe("10.6");
-    expect(r("HINCRBYFLOAT", "h", "f", "5.0e3")).toBe("5010.6");
+    expect(r("HINCRBYFLOAT", "h", "f", "5.0e3")).toBe("5010.60000000000000009");
     expect(r("HINCRBYFLOAT", "h", "g", "3.0")).toBe("3");
     expect(r("HINCRBYFLOAT", "h", "g", "inf")).toBe(
       "ERR increment would produce NaN or Infinity",

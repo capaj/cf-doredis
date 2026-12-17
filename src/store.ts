@@ -274,17 +274,56 @@ export class Store {
   #memoizedRow: MetaRow | typeof KEY_IS_ABSENT = KEY_IS_ABSENT;
   #memoizedAt = NO_MEMOIZED_EPOCH;
 
-  constructor(sql: SqlStorage, clock: () => number = Date.now) {
+  #pendingExpiry: number | null = null;
+  #commandTime: number | undefined;
+
+  constructor(sql: SqlStorage, clock: () => number = Date.now, readonly tiered = false) {
     this.sql = sql;
     this.#clock = clock;
-    applySchema(sql);
+    applySchema(sql, tiered);
   }
 
   now(): number {
-    return this.#clock();
+    return this.#commandTime ?? this.#clock();
   }
 
-  // The sole existence check: it deletes an expired key before answering "none", so read rows directly only after this says the key is live.
+  at<T>(time: number, run: () => T): T {
+    const previous = this.#commandTime;
+    this.#commandTime = time;
+    try { return run() } finally { this.#commandTime = previous }
+  }
+
+  rollback(): void {
+    this.#forgetEveryKey();
+    this.#pendingExpiry = this.nextExpiry();
+  }
+
+  takeExpiry(): number | null {
+    const at = this.#pendingExpiry;
+    this.#pendingExpiry = null;
+    return at;
+  }
+
+  #schedule(at: number | null): void {
+    if (at !== null && (this.#pendingExpiry === null || at < this.#pendingExpiry)) {
+      this.#pendingExpiry = at;
+    }
+  }
+
+  putString(key: Uint8Array, value: Uint8Array, deadline: number | null, previous: KeyType): void {
+    this.sql.exec(
+      `INSERT INTO meta (key, type, val, expire_at) VALUES (?, 'string', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET type = 'string', val = excluded.val,
+         card = NULL, expire_at = excluded.expire_at`,
+      key, value, deadline,
+    );
+    if (previous !== "none" && previous !== "string") {
+      this.sql.exec(`DELETE FROM ${TYPE_TABLE[previous]} WHERE key = ?`, key);
+    }
+    this.#remember(key, { type: "string", expire_at: deadline });
+    this.#schedule(deadline);
+  }
+
   typeOf(key: Uint8Array): KeyType {
     const nowMs = this.now();
     const row = this.#metaRow(key, nowMs);
@@ -315,7 +354,8 @@ export class Store {
       return undefined;
     }
     if (deadlineReached(row.expire_at, nowMs)) {
-      this.#purge(key, row.type);
+      if (this.tiered) this.#purge(key, row.type);
+      else this.#forgetEveryKey();
       return undefined;
     }
 
@@ -333,6 +373,14 @@ export class Store {
   track(key: Uint8Array, type: KeyType): void {
     const deadline = this.typeOf(key) === "none" ? null : (this.#metaRow(key)?.expire_at ?? null);
     this.#forgetEveryKey();
+    if (!this.tiered) {
+      this.sql.exec(
+        "INSERT INTO meta (key, type) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET type = excluded.type WHERE type != excluded.type",
+        key, type,
+      );
+      this.#remember(key, { type, expire_at: deadline });
+      return;
+    }
     this.sql.exec(
       `INSERT INTO ${TABLE_META} (key, type, expire_at, tier, r2_version, touched_at)
        VALUES (?, ?, NULL, ?, NULL, ?)
@@ -372,7 +420,7 @@ export class Store {
     const remaining = this.sql
       .exec<CountRow>(`SELECT COUNT(*) AS n FROM ${TYPE_TABLE[type]} WHERE key = ?`, key)
       .one().n;
-    if (remaining === 0 && this.tierOf(key) !== TIER_COLD) this.#purge(key, type);
+    if (remaining === 0 && (!this.tiered || this.tierOf(key) !== TIER_COLD)) this.#purge(key, type);
   }
 
   tierOf(key: Uint8Array): Tier {
@@ -491,6 +539,7 @@ export class Store {
     }
     this.sql.exec(`UPDATE ${TABLE_META} SET expire_at = ? WHERE key = ?`, atMs, key);
     this.#remember(key, { type, expire_at: atMs });
+    this.#schedule(atMs);
     return true;
   }
 
@@ -526,12 +575,12 @@ export class Store {
       .one().at;
   }
 
-  sweep(nowMs: number = this.now()): number {
+  sweep(nowMs: number = this.now(), limit = Number.MAX_SAFE_INTEGER): number {
     const expired: { key: Uint8Array; type: string }[] = [];
     for (const [key, type] of this.sql
       .exec(
-        `SELECT key, type FROM ${TABLE_META} WHERE expire_at IS NOT NULL AND expire_at <= ?`,
-        nowMs,
+        `SELECT key, type FROM ${TABLE_META} WHERE expire_at IS NOT NULL AND expire_at <= ? ORDER BY expire_at LIMIT ?`,
+        nowMs, limit,
       )
       .raw()) {
       expired.push({ key: asBytes(key as SqlValue), type: type as string });
@@ -597,7 +646,9 @@ export class Store {
   flush(): void {
     this.#forgetEveryKey();
     this.sql.exec(`DELETE FROM ${TABLE_META}`);
-    for (const table of DATA_TABLES) this.sql.exec(`DELETE FROM ${table}`);
+    for (const table of DATA_TABLES) {
+      if (this.tiered || table !== TABLE_STRING) this.sql.exec(`DELETE FROM ${table}`);
+    }
     this.sql.exec(`DELETE FROM ${TABLE_SCAN_CURSOR}`);
   }
 
@@ -662,13 +713,14 @@ export class Store {
     this.#remember(key, KEY_IS_ABSENT);
     this.sql.exec(`DELETE FROM ${TABLE_META} WHERE key = ?`, key);
 
+    if (!this.tiered && type === "string") return;
     const owned = valueTableOf(type);
     if (owned === undefined) {
       this.#purgeEveryValueTable(key);
       return;
     }
     this.sql.exec(`DELETE FROM ${owned} WHERE key = ?`, key);
-    if (this.#strayRowsOutside(owned, key)) this.#purgeEveryValueTable(key);
+    if (this.tiered && this.#strayRowsOutside(owned, key)) this.#purgeEveryValueTable(key);
   }
 
   #purgeEveryValueTable(key: Uint8Array): void {

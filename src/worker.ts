@@ -1,104 +1,55 @@
-import * as Cloudflare from "alchemy/Cloudflare";
-import * as Config from "effect/Config";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
-import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
-import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse";
+import type { Env } from "./do";
+export { RedisDO } from "./do";
 
-import RedisDO, { COLD_TIER_BINDING } from "./do";
+const encoder = new TextEncoder();
+function matches(value: string | undefined | null, secret: string) {
+  if (!value) return false;
+  const a = encoder.encode(value), b = encoder.encode(secret);
+  return a.length === b.length && (crypto.subtle as SubtleCrypto & { timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean }).timingSafeEqual(a, b);
+}
 
-const ORIGIN = "http://radish.invalid";
+function authorized(req: Request, token: string) {
+  if (matches(req.headers.get("authorization"), "Bearer " + token) ||
+      matches(req.headers.get("x-radish-auth"), token)) return true;
+  const protocols = req.headers.get("sec-websocket-protocol")?.split(/, */);
+  if (!protocols?.includes("radish")) return false;
+  const expected = "auth." + btoa(String.fromCharCode(...encoder.encode(token)))
+    .replaceAll("=", "").replaceAll("+", "-").replaceAll("/", "_");
+  return protocols.some((value) => matches(value, expected));
+}
 
-const AUTH_HEADER = "x-radish-auth";
-const AUTH_TOKEN_SETTING = "RADISH_AUTH_TOKEN";
-const UNAUTHENTICATED_SETTING = "RADISH_ALLOW_UNAUTHENTICATED";
-
-const INSTANCE_NAME_LIMIT = 128;
-const INSTANCE_NAME = /^[A-Za-z0-9._:-]+$/;
-
-export const ColdTier = Cloudflare.R2.Bucket(COLD_TIER_BINDING, {
-  forceDestroy: true,
-});
-
-const matchesWithoutLeakingTiming = (presented: string, expected: string): boolean => {
-  if (expected.length === 0) return false;
-  let mismatch = presented.length ^ expected.length;
-  for (let at = 0; at < presented.length; at++) {
-    mismatch |= presented.charCodeAt(at) ^ expected.charCodeAt(at % expected.length);
+export default {
+  fetch(req: Request, env: Env) {
+    const url = new URL(req.url);
+    if (url.pathname === "/health") return Response.json({ok:true});
+    const route = /^\/db\/([^/]+)(\/.*)?$/.exec(url.pathname);
+    const query = url.searchParams.get("db");
+    const header = req.headers.get("x-radish-db");
+    const db = route?.[1] ?? query ?? header ?? "default";
+    if ((query !== null && query !== db) || (header !== null && header !== db)) {
+      return Response.json({error:"Conflicting database names"}, {status:400});
+    }
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(db)) return Response.json({error:"Invalid db"}, {status:400});
+    let token = env.RADISH_AUTH_TOKEN;
+    if (env.RADISH_DATABASE_TOKENS) {
+      const tokens = JSON.parse(env.RADISH_DATABASE_TOKENS);
+      token = Object.hasOwn(tokens, db) ? tokens[db] : undefined;
+    } else if (!token) {
+      return Response.json({error:"Database token required"}, {status:503});
+    }
+    if (!token || typeof token !== "string" || !authorized(req, token)) {
+      return Response.json({error:"Unauthorized"}, {status:401});
+    }
+    const headers = new Headers(req.headers);
+    headers.delete("authorization");
+    headers.delete("x-radish-auth");
+    if (headers.get("sec-websocket-protocol")?.split(/, */).includes("radish")) {
+      headers.set("sec-websocket-protocol", "radish");
+    }
+    if (route) url.pathname = route[2] ?? "/";
+    const forwarded = route
+      ? new Request(url.href, { headers, method: req.method, body: req.body })
+      : new Request(req, { headers });
+    return env.DATABASE.getByName(db).fetch(forwarded);
   }
-  return mismatch === 0;
-};
-
-export default Cloudflare.Worker(
-  "Radish",
-  {
-    main: import.meta.url,
-    compatibility: { date: "2026-08-31" },
-    observability: { enabled: true },
-  },
-  Effect.gen(function* () {
-    const redis = yield* RedisDO;
-    yield* Cloudflare.R2.ReadWriteBucket(ColdTier);
-
-    const configured = yield* Config.option(Config.redacted(AUTH_TOKEN_SETTING));
-    const expected = Option.isSome(configured) ? Redacted.value(configured.value) : "";
-    const anonymousAllowed = yield* Config.boolean(UNAUTHENTICATED_SETTING).pipe(
-      Config.withDefault(false),
-    );
-
-    const authentication =
-      expected !== "" ? "required" : anonymousAllowed ? "disabled" : "unconfigured";
-
-    return {
-      fetch: Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const url = new URL(request.url, ORIGIN);
-
-        if (url.pathname === "/health") {
-          return yield* HttpServerResponse.json({
-            ok: true,
-            service: "radish",
-            router: "live",
-            authentication,
-          });
-        }
-
-        if (url.pathname !== "/connect") {
-          return HttpServerResponse.text(
-            "radish: open a WebSocket to /connect",
-            { status: 404 },
-          );
-        }
-
-        if (authentication === "unconfigured") {
-          return HttpServerResponse.text(
-            `radish: refusing to serve without ${AUTH_TOKEN_SETTING}. ` +
-              `Set it, or set ${UNAUTHENTICATED_SETTING}=true to serve anyone who can reach this Worker.`,
-            { status: 503 },
-          );
-        }
-
-        if (
-          authentication === "required" &&
-          !matchesWithoutLeakingTiming(request.headers[AUTH_HEADER] ?? "", expected)
-        ) {
-          return HttpServerResponse.text(
-            `radish: ${AUTH_HEADER} is missing or wrong`,
-            { status: 401 },
-          );
-        }
-
-        const name = url.searchParams.get("db") ?? "default";
-        if (name.length > INSTANCE_NAME_LIMIT || !INSTANCE_NAME.test(name)) {
-          return HttpServerResponse.text(
-            `radish: db must be 1-${INSTANCE_NAME_LIMIT} characters of A-Z a-z 0-9 . _ : -`,
-            { status: 400 },
-          );
-        }
-
-        return yield* redis.getByName(name).fetch(request);
-      }),
-    };
-  }).pipe(Effect.provide(Cloudflare.R2.ReadWriteBucketBinding)),
-);
+} satisfies ExportedHandler<Env>;

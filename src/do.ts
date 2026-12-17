@@ -1,87 +1,102 @@
-import * as Cloudflare from "alchemy/Cloudflare";
-import * as Effect from "effect/Effect";
-import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
-import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse";
-
+import { DurableObject } from "cloudflare:workers";
 import { Store } from "./store";
-import { SessionExecutor, type Peer } from "./session";
-import { r2ColdBucket } from "./tier/bucket";
-import type { ColdBucket } from "./tier/bucket";
+import { SessionExecutor } from "./session";
+import { Expiry, GC_BATCH } from "./expiry";
+import { handleRest } from "./rest";
+import { Meter } from "./meter";
 import { encodeUtf8 } from "./types";
+import type { SqlStorage } from "./schema";
 
-export const COLD_TIER_BINDING = "ColdTier";
+export interface Env {
+  DATABASE: DurableObjectNamespace;
+  RADISH_AUTH_TOKEN?: string;
+  RADISH_DATABASE_TOKENS?: string;
+  RADISH_METRICS?: string;
+}
 
-export default class RedisDO extends Cloudflare.DurableObject<RedisDO>()(
-  "RedisDO",
-  Effect.gen(function* () {
-    const state = yield* Cloudflare.DurableObjectState;
-    const env = yield* Cloudflare.WorkerEnvironment;
+export class RedisDO extends DurableObject<Env> {
+  readonly meter: Meter | undefined;
+  readonly store: Store;
+  readonly expiry: Expiry;
+  readonly executor: SessionExecutor;
 
-    return Effect.gen(function* () {
-      const sql = state.storage.sql.raw;
-      const store = new Store(sql);
-
-      const binding = env[COLD_TIER_BINDING];
-      const bucket: ColdBucket | null =
-        binding === undefined || binding === null ? null : r2ColdBucket(binding);
-
-      const executor = new SessionExecutor({
-        sql,
-        store,
-        bucket,
-        peers: () => state.raw.getWebSockets() as unknown as Iterable<Peer>,
-        atomically: (run) => state.raw.storage.transactionSync(run),
-      });
-
-      const rearm = Effect.suspend(() => {
-        const next = store.nextExpiry();
-        return next === null
-          ? Effect.void
-          : Effect.promise(() => state.raw.storage.setAlarm(next));
-      });
-
-      const relieve = Effect.promise(() => executor.relieve());
-
-      return {
-        fetch: Effect.gen(function* () {
-          const request = yield* HttpServerRequest.HttpServerRequest;
-          if ((request.headers.upgrade ?? "").toLowerCase() !== "websocket") {
-            return HttpServerResponse.text("radish: connect with a WebSocket", {
-              status: 426,
-            });
-          }
-          const [response, socket] = yield* Cloudflare.upgrade();
-          executor.open(socket.ws as unknown as Peer);
-          return response;
-        }),
-
-        webSocketMessage: (
-          socket: Cloudflare.WebSocket,
-          message: string | ArrayBuffer,
-        ) =>
-          Effect.promise(() =>
-            executor.message(
-              socket.ws as unknown as Peer,
-              typeof message === "string"
-                ? encodeUtf8(message)
-                : new Uint8Array(message),
-              Date.now(),
-            ),
-          ).pipe(Effect.andThen(rearm)),
-
-        webSocketClose: (socket: Cloudflare.WebSocket) =>
-          Effect.sync(() => {
-            executor.close(socket.ws as unknown as Peer);
-          }),
-
-        alarm: () =>
-          Effect.sync(() => {
-            store.sweep();
-            executor.reap();
-          })
-            .pipe(Effect.andThen(relieve))
-            .pipe(Effect.andThen(rearm)),
-      };
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    if (env.RADISH_METRICS === "1") this.meter = new Meter();
+    const storage = ctx.storage;
+    const raw = storage.sql as unknown as SqlStorage;
+    const sql = this.meter?.wrap(raw) ?? raw;
+    this.store = new Store(sql);
+    this.expiry = new Expiry(this.store, storage, this.meter);
+    this.executor = new SessionExecutor({
+      sql,
+      store: this.store,
+      bucket: null,
+      peers: () => ctx.getWebSockets(),
+      atomically: (run) => storage.transactionSync(run),
+      beforeReply: () => this.expiry.flush(),
     });
-  }),
-) {}
+    ctx.blockConcurrencyWhile(() => this.expiry.load());
+  }
+
+  override async fetch(req: Request) {
+    const path = new URL(req.url).pathname;
+    if (path === "/_metrics" && this.meter) {
+      return Response.json({
+        ...this.meter,
+        bytes: this.store.databaseBytes(),
+        scheduled: await this.ctx.storage.getAlarm(),
+      }, {headers: {"cache-control": "no-store"}});
+    }
+    if (path === "/connect") {
+      if (req.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+        return new Response("WebSocket required", {status:426});
+      }
+      const { 0: client, 1: peer } = new WebSocketPair();
+      this.ctx.acceptWebSocket(peer);
+      this.executor.open(peer);
+      if (this.meter) this.meter.connections++;
+      await this.expiry.flush();
+      const headers = new Headers();
+      if (req.headers.get("Sec-WebSocket-Protocol")?.split(/, */).includes("radish")) {
+        headers.set("Sec-WebSocket-Protocol", "radish");
+      }
+      return new Response(null, {status:101, webSocket:client, headers});
+    }
+    const start = Date.now();
+    if (this.meter) this.meter.rest++;
+    try {
+      return await handleRest(req, this.executor);
+    } finally {
+      await this.expiry.flush();
+      if (this.meter) this.meter.handlerMs += Date.now() - start;
+    }
+  }
+
+  override async webSocketMessage(peer: WebSocket, message: string | ArrayBuffer) {
+    const start = Date.now();
+    if (this.meter) this.meter.messages++;
+    const bytes = typeof message === "string" ? encodeUtf8(message) : new Uint8Array(message);
+    if (bytes.length > 2 * 1024 * 1024) {
+      peer.close(1009, "Frame exceeds 2 MiB");
+      return;
+    }
+    await this.executor.message(peer, bytes, start);
+    if (this.meter) this.meter.handlerMs += Date.now() - start;
+  }
+
+  override webSocketClose(peer: WebSocket, code: number) {
+    this.executor.close(peer);
+    if (code !== 1006 && peer.readyState !== WebSocket.CLOSED) peer.close();
+  }
+
+  override webSocketError(peer: WebSocket) {
+    this.executor.close(peer);
+  }
+
+  override async alarm() {
+    if (this.meter) this.meter.alarms++;
+    this.ctx.storage.transactionSync(() => this.store.sweep(Date.now(), GC_BATCH));
+    await this.expiry.fired();
+  }
+}

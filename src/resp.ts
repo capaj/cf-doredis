@@ -451,7 +451,9 @@ const aggregateSize = (
   return total;
 };
 
-const sizeOf = (reply: Reply, version: ProtocolVersion): number => {
+export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+export const sizeOf = (reply: Reply, version: ProtocolVersion): number => {
   switch (reply.kind) {
     case "simple":
     case "error":

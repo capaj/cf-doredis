@@ -125,7 +125,7 @@ let store: Store;
 beforeEach(() => {
   clock = 1_700_000_000_000;
   sql = new FakeSqlStorage();
-  store = new Store(sql, () => clock);
+  store = new Store(sql, () => clock, true);
 });
 
 const countRows = (table: string): number =>
@@ -746,7 +746,7 @@ describe("whole-database operations", () => {
 
   test("a second Store over the same database sees the same data", () => {
     store.track(bytes("shared"), "list");
-    const other = new Store(sql, () => clock);
+    const other = new Store(sql, () => clock, true);
     expect(other.typeOf(bytes("shared"))).toBe("list");
   });
 });
@@ -1121,7 +1121,7 @@ describe("touch sampling", () => {
   test("sampling is a function of the key and the injected clock, so it never flakes", () => {
     const run = (): (number | null)[] => {
       const storage = new FakeSqlStorage();
-      const fresh = new Store(storage, () => clock);
+      const fresh = new Store(storage, () => clock, true);
       const key = bytes("u:deterministic");
       fresh.track(key, "string");
 
@@ -1241,7 +1241,7 @@ describe("eviction candidates", () => {
 
   test("the count a sweep repairs is remembered, so the next sweep is free", () => {
     const counted = new CountingSqlStorage();
-    const sweeping = new Store(counted, () => clock);
+    const sweeping = new Store(counted, () => clock, true);
     const hash = bytes("e:repaired");
     sweeping.track(hash, "hash");
     counted.exec(
@@ -1334,7 +1334,7 @@ describe("database size", () => {
       exec: <T extends SqlRowShape = SqlRow>(query: string, ...bindings: SqlBinding[]) =>
         sql.exec<T>(query, ...bindings),
     };
-    expect(new Store(sizeless, () => clock).databaseBytes()).toBe(0);
+    expect(new Store(sizeless, () => clock, true).databaseBytes()).toBe(0);
   });
 });
 
@@ -1354,7 +1354,7 @@ describe("schema migration", () => {
 
   test("a database written before the cold tier keeps its keys and reads as hot", () => {
     const storage = oldDatabase("");
-    const migrated = new Store(storage, () => clock);
+    const migrated = new Store(storage, () => clock, true);
 
     expect(migrated.typeOf(bytes("old"))).toBe("string");
     expect(migrated.tierOf(bytes("old"))).toBe("hot");
@@ -1366,7 +1366,7 @@ describe("schema migration", () => {
 
   test("a column that is already there does not stop the columns behind it", () => {
     const storage = oldDatabase(", card INTEGER");
-    const migrated = new Store(storage, () => clock);
+    const migrated = new Store(storage, () => clock, true);
 
     expect(migrated.tierOf(bytes("old"))).toBe("hot");
     migrated.touch(bytes("old"), clock);
@@ -1382,7 +1382,7 @@ describe("schema migration", () => {
     storeString(bytes("m:key"), bytes("payload"));
     store.markWarm(bytes("m:key"), "v-1");
 
-    const second = new Store(sql, () => clock);
+    const second = new Store(sql, () => clock, true);
     expect(second.tierOf(bytes("m:key"))).toBe("warm");
     expect(second.r2VersionOf(bytes("m:key"))).toBe("v-1");
     expect(countRows(TABLE_STRING)).toBe(1);
@@ -1409,7 +1409,7 @@ describe("meta memo", () => {
 
   beforeEach(() => {
     counted = new CountingSqlStorage();
-    memoized = new Store(counted, () => clock);
+    memoized = new Store(counted, () => clock, true);
   });
 
   const mark = (): number => counted.statements.length;
@@ -1420,7 +1420,7 @@ describe("meta memo", () => {
     since(from).filter((query) => query.includes("SELECT type, expire_at")).length;
 
   const agreesWithStorage = (key: Uint8Array): void => {
-    const unmemoized = new Store(counted, () => clock);
+    const unmemoized = new Store(counted, () => clock, true);
     expect(memoized.typeOf(key)).toBe(unmemoized.typeOf(key));
     expect(memoized.deadlineOf(key)).toBe(unmemoized.deadlineOf(key));
     expect(memoized.ttlMs(key)).toBe(unmemoized.ttlMs(key));
@@ -1607,7 +1607,7 @@ describe("purging only the tables a key can own", () => {
 
   beforeEach(() => {
     counted = new CountingSqlStorage();
-    purging = new Store(counted, () => clock);
+    purging = new Store(counted, () => clock, true);
   });
 
   const deletesSince = (from: number): string[] =>
@@ -1679,7 +1679,7 @@ describe("liveRow", () => {
 
   beforeEach(() => {
     counted = new CountingSqlStorage();
-    reading = new Store(counted, () => clock);
+    reading = new Store(counted, () => clock, true);
   });
 
   const write = (key: Uint8Array, value: string): void => {

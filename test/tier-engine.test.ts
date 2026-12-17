@@ -99,7 +99,7 @@ const atomically = <T>(run: () => T): T => {
 
 beforeEach(() => {
   sql = new TestSql();
-  store = new Store(sql, () => NOW_MS);
+  store = new Store(sql, () => NOW_MS, true);
   bucket = inMemoryColdBucket();
   deps = {
     store,

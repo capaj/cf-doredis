@@ -15,7 +15,7 @@ try {
         const cmd = new TextEncoder().encode("GET x\r\n".repeat(batch));
         const count = 1024;
         const before = await metrics(server,db);
-        const sample = [];
+        const sample: number[] = [];
         const start = performance.now();
         for (let i=0;i<count;i+=batch) {
           const then = performance.now();

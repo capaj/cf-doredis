@@ -19,7 +19,7 @@ import {
   TABLE_INTERNAL_COUNTERS,
   TABLE_SCAN_CURSOR,
 } from "../schema";
-import { asBytes, globToRegExp } from "../store";
+import { asBytes, matchGlob } from "../store";
 import { addToCardinality, cardinality, dropKeyWhenEmpty } from "./cardinality";
 import {
   type CommandSpec,
@@ -63,7 +63,7 @@ const DEFAULT_SCAN_COUNT = 10;
 export interface ScanArgs {
   readonly cursor: number;
   readonly count: number;
-  readonly match: RegExp | null;
+  readonly match: Uint8Array | null;
   readonly noValues: boolean;
 }
 
@@ -86,7 +86,7 @@ const parseCursor = (bytes: Uint8Array): number => {
 export const parseScanArgs = (argv: Command, allowNoValues: boolean): ScanArgs => {
   const cursor = parseCursor(argv[2]!);
   let count = DEFAULT_SCAN_COUNT;
-  let match: RegExp | null = null;
+  let match: Uint8Array | null = null;
   let noValues = false;
   for (let i = 3; i < argv.length; ) {
     const option = upper(argv[i]!);
@@ -95,7 +95,7 @@ export const parseScanArgs = (argv: Command, allowNoValues: boolean): ScanArgs =
       if (count < 1) fail(SYNTAX);
       i += 2;
     } else if (option === "MATCH" && i + 1 < argv.length) {
-      match = globToRegExp(decodeUtf8(argv[i + 1]!));
+      match = argv[i + 1]!;
       i += 2;
     } else if (option === "NOVALUES" && allowNoValues) {
       noValues = true;
@@ -216,7 +216,7 @@ export const elementScan = (
   for (const row of raw) {
     const element = asBytes(row.element);
     lastExamined = element;
-    if (args.match !== null && !args.match.test(decodeUtf8(element))) continue;
+    if (args.match !== null && !matchGlob(args.match, element)) continue;
     rows.push({ element, extra: row.extra ?? null });
   }
 
@@ -245,6 +245,7 @@ export const sampleRows = <T extends object>(
   }
 
   const drawsWithRepeats = -count;
+  if (drawsWithRepeats > 65536) fail(error("ERR too many random draws"));
   const out: T[] = [];
   if (drawsWithRepeats >= size) {
     const all = ctx.sql.exec<T>(wholeCollectionQuery, key).toArray();
@@ -394,11 +395,11 @@ const hincrby: Handler = (ctx, argv) => {
 const hincrbyfloat: Handler = (ctx, argv) => {
   const key = argv[1]!;
   const field = argv[2]!;
-  const increment = toLongDouble(argv[3]!) ?? fail(NOT_FLOAT);
+  const increment = toLongDouble(argv[3]!, ctx.floatBits) ?? fail(NOT_FLOAT);
   const existed = ctx.store.expectType(key, "hash");
   const current = existed ? readField(ctx, key, field) : null;
-  const before = current === null ? LONG_DOUBLE_ZERO : (toLongDouble(current) ?? fail(HASH_NOT_FLOAT));
-  const after = addLongDouble(before, increment) ?? fail(INCR_NOT_FINITE);
+  const before = current === null ? LONG_DOUBLE_ZERO : (toLongDouble(current, ctx.floatBits) ?? fail(HASH_NOT_FLOAT));
+  const after = addLongDouble(before, increment, ctx.floatBits) ?? fail(INCR_NOT_FINITE);
   const text = formatLongDouble(after);
   if (putField(ctx, key, field, ascii(text))) addToCardinality(ctx, key, "hash", 1);
   if (!existed) ctx.store.track(key, "hash");

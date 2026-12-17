@@ -1,0 +1,13 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "cf-radish",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "durable_objects": {
+    "bindings": [{ "name": "DATABASE", "class_name": "RedisDO" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RedisDO"] }]
+}

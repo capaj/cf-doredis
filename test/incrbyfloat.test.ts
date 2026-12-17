@@ -39,7 +39,15 @@ beforeEach(() => {
     now: Date.now(),
     conn: { protocol: 2, id: 1, name: null, db: 0, closeAfterReply: false },
     commands: registry,
+    floatBits: 113,
   };
+});
+
+test("default x87 precision agrees with x86 Redis at large magnitudes", () => {
+  ctx = { ...ctx, floatBits: 64 };
+  expect(text("INCRBYFLOAT", "k", "1e300")).toBe(X87_80_BIT_1E300);
+  run("SET", "n", "-9223372036854775807");
+  expect(text("INCRBYFLOAT", "n", "0.1")).toBe("-9223372036854775807");
 });
 
 describe("INCRBYFLOAT matches a binary128 long-double Redis build, not every Redis build", () => {

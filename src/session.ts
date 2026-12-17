@@ -1,7 +1,6 @@
-import { ProtocolError, RequestDecoder, encodeReply } from "./resp";
+import { MAX_RESPONSE_BYTES, ProtocolError, RequestDecoder, encodeReply, sizeOf } from "./resp";
 import {
   dispatch,
-  dispatchOutsideTransaction,
   internalErrorFor,
   keysOf,
   lookup,
@@ -66,6 +65,7 @@ const SESSION_SCHEMA: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS ${TABLE_CONN_WATCH} (
      conn INTEGER NOT NULL,
      key BLOB NOT NULL,
+     deadline INTEGER,
      PRIMARY KEY (conn, key)
    ) WITHOUT ROWID`,
 
@@ -457,6 +457,7 @@ export interface Host {
   readonly bucket: ColdBucket | null;
   readonly coldIndexLimit?: number;
   peers(): Iterable<Peer>;
+  beforeReply?(): void | Promise<void>;
   atomically<T>(run: () => T): T;
 }
 
@@ -625,8 +626,38 @@ export class SessionExecutor {
   message(peer: Peer, chunk: Uint8Array, now: number): Promise<void> {
     if (this.#closed.has(peer)) return Promise.resolve();
     const session = this.sessionOf(peer);
-    session.decoder.push(chunk);
-    return session.inOrder(() => this.#drain(session, peer, now));
+    return session.inOrder(() => {
+      session.decoder.push(chunk);
+      return this.#drain(session, peer, now);
+    });
+  }
+
+  request(commands: readonly Command[], now: number, transactional: boolean): Reply {
+    if (this.#tier !== null) return error("ERR REST requires local storage");
+    for (const argv of commands) {
+      if (!argv[0]) return EMPTY_COMMAND;
+      const name = decodeUtf8(argv[0]).toLowerCase();
+      if ((CONNECTION_COMMANDS.has(name) && name !== "publish") ||
+          ["auth", "hello", "client", "select"].includes(name)) {
+        return error("ERR connection commands require a dedicated WebSocket");
+      }
+    }
+
+    const session = Session.blank(0);
+    if (transactional) {
+      session.queue = [];
+      for (const argv of commands) this.#run(session, argv, now);
+      return this.#host.store.at(now, () => this.#exec(session, now));
+    }
+    let remaining = MAX_RESPONSE_BYTES;
+    const replies: Reply[] = [];
+    for (const argv of commands) {
+      const reply = collapse(this.#run(session, argv, now));
+      remaining -= sizeOf(reply, 2);
+      if (remaining < 0) return error("ERR response exceeds 8 MiB. Commands may have executed");
+      replies.push(reply);
+    }
+    return array(replies);
   }
 
   async #drain(session: Session, peer: Peer, now: number): Promise<void> {
@@ -634,6 +665,7 @@ export class SessionExecutor {
 
     const out: Uint8Array[] = [];
     let fatal: Reply | null = null;
+    let remaining = MAX_RESPONSE_BYTES;
 
     for (;;) {
       let argv: Command | null;
@@ -656,9 +688,16 @@ export class SessionExecutor {
         }
       }
 
-      for (const reply of this.#run(session, peer, argv, now)) {
-        out.push(encodeReply(reply, session.conn.protocol));
+      for (const reply of this.#run(session, argv, now)) {
+        const bytes = encodeReply(reply, session.conn.protocol);
+        remaining -= bytes.byteLength;
+        if (remaining < 0) {
+          fatal = error("ERR response exceeds 8 MiB. Commands may have executed");
+          break;
+        }
+        out.push(bytes);
       }
+      if (fatal) break;
       if (session.closing) break;
     }
 
@@ -673,6 +712,9 @@ export class SessionExecutor {
       session.closing = true;
     }
 
+    if (!session.closing) this.#persist(peer, session, pending);
+    const scheduled = this.#host.beforeReply?.();
+    if (scheduled) await scheduled;
     if (out.length > 0 && !this.#deliver(peer, session, concatBytes(out))) return;
 
     if (session.closing) {
@@ -681,7 +723,6 @@ export class SessionExecutor {
       return;
     }
 
-    this.#persist(peer, session, pending);
   }
 
   #deliver(peer: Peer, session: Session, frame: Uint8Array): boolean {
@@ -710,7 +751,11 @@ export class SessionExecutor {
     this.#watchersExist = null;
   }
 
-  #run(session: Session, peer: Peer, argv: Command, now: number): readonly Reply[] {
+  #run(session: Session, argv: Command, now: number): readonly Reply[] {
+    return this.#host.store.at(now, () => this.#runAt(session, argv, now));
+  }
+
+  #runAt(session: Session, argv: Command, now: number): readonly Reply[] {
     const head = argv[0];
     if (head === undefined) return [EMPTY_COMMAND];
 
@@ -731,12 +776,12 @@ export class SessionExecutor {
 
     if (session.inMulti) {
       if (spec !== undefined && spec.immediate) {
-        return this.#connectionCommand(session, peer, spec, argv, now);
+        return this.#connectionCommand(session, spec, argv, now);
       }
       return [this.#enqueue(session, spec, head, name, argv)];
     }
 
-    if (spec !== undefined) return this.#connectionCommand(session, peer, spec, argv, now);
+    if (spec !== undefined) return this.#connectionCommand(session, spec, argv, now);
 
     if (name === "ping" && session.conn.protocol === 2 && session.subscribed) {
       if (argv.length > 2) return [wrongArity("ping")];
@@ -782,7 +827,6 @@ export class SessionExecutor {
 
   #connectionCommand(
     session: Session,
-    peer: Peer,
     spec: ConnectionSpec,
     argv: Command,
     now: number,
@@ -806,7 +850,7 @@ export class SessionExecutor {
         return [OK];
 
       case "exec":
-        return [this.#exec(session, peer, now)];
+        return [this.#exec(session, now)];
 
       case "watch":
         if (session.inMulti) return [WATCH_INSIDE_MULTI];
@@ -834,7 +878,7 @@ export class SessionExecutor {
     }
   }
 
-  #exec(session: Session, peer: Peer, now: number): Reply {
+  #exec(session: Session, now: number): Reply {
     if (!session.inMulti) return EXEC_WITHOUT_MULTI;
 
     const queued = session.queue as Command[];
@@ -849,19 +893,26 @@ export class SessionExecutor {
     try {
       this.#host.atomically(() => {
         replies.length = 0;
-        for (const argv of queued) replies.push(collapse(this.#queued(session, peer, argv, now)));
+        let remaining = MAX_RESPONSE_BYTES;
+        for (const argv of queued) {
+          const reply = collapse(this.#queued(session, argv, now));
+          remaining -= sizeOf(reply, session.conn.protocol);
+          if (remaining < 0) throw new RangeError("EXEC response exceeds 8 MiB");
+          replies.push(reply);
+        }
       });
     } catch (cause) {
+      this.#host.store.rollback();
       return internalErrorFor(cause);
     }
     return array(replies);
   }
 
-  #queued(session: Session, peer: Peer, argv: Command, now: number): readonly Reply[] {
+  #queued(session: Session, argv: Command, now: number): readonly Reply[] {
     const head = argv[0] as Uint8Array;
     const name = decodeUtf8(head).toLowerCase();
     const spec = CONNECTION_COMMANDS.get(name);
-    if (spec !== undefined) return this.#connectionCommand(session, peer, spec, argv, now);
+    if (spec !== undefined) return this.#connectionCommand(session, spec, argv, now);
     return [this.#execute(session, name, argv, now, true)];
   }
 
@@ -890,13 +941,39 @@ export class SessionExecutor {
       now,
       conn: session.conn,
       commands: registry,
+      onWrite: (name: string, args: Command, reply: Reply) => {
+        if (this.#mutated(name, args, reply)) this.#touchWatchers(name, args);
+      },
     };
-    const reply = insideTransaction
-      ? dispatch(ctx, argv)
-      : dispatchOutsideTransaction(ctx, argv);
-    if (spec?.write === true) this.#touchWatchers(name, argv);
-    if (session.conn.closeAfterReply) session.closing = true;
-    return reply;
+    const run = () => {
+      const reply = dispatch(ctx, argv);
+      if (spec?.write && reply.kind !== "error" && this.#mutated(name, argv, reply)) {
+        this.#touchWatchers(name, argv);
+      }
+      if (session.conn.closeAfterReply) session.closing = true;
+      return reply;
+    };
+    if (insideTransaction) return run();
+    try {
+      return spec?.write ? this.#host.atomically(run) : run();
+    } catch (cause) {
+      this.#host.store.rollback();
+      return internalErrorFor(cause);
+    }
+  }
+
+  #mutated(name: string, argv: Command, reply: Reply): boolean {
+    if (name === "set") {
+      const flags = argv.slice(3).map((arg) => decodeUtf8(arg).toUpperCase());
+      if (flags.includes("GET")) return flags.includes("NX") ? reply.kind === "null" :
+        !flags.includes("XX") || reply.kind !== "null";
+      return reply.kind !== "null";
+    }
+    if (name === "getex" && argv.length === 2) return false;
+    if (reply.kind === "null") return false;
+    if (reply.kind !== "integer" || reply.value !== 0n) return true;
+    return !["del","unlink","persist","expire","expireat","pexpire","pexpireat",
+      "setnx","msetnx","renamenx","copy","sadd","srem","smove","hsetnx","hdel","zrem"].includes(name);
   }
 
   #discard(session: Session): void {
@@ -997,9 +1074,10 @@ export class SessionExecutor {
   #watch(session: Session, keys: readonly Uint8Array[]): void {
     for (const key of keys) {
       this.#host.sql.exec(
-        `INSERT OR IGNORE INTO ${TABLE_CONN_WATCH} (conn, key) VALUES (?, ?)`,
+        `INSERT OR IGNORE INTO ${TABLE_CONN_WATCH} (conn, key, deadline) VALUES (?, ?, ?)`,
         session.conn.id,
         key,
+        this.#host.store.deadlineOf(key),
       );
     }
     session.watching = true;
@@ -1019,8 +1097,9 @@ export class SessionExecutor {
     return (
       this.#host.sql
         .exec<{ present: number }>(
-          `SELECT EXISTS(SELECT 1 FROM ${TABLE_CONN_DIRTY} WHERE conn = ?) AS present`,
-          session.conn.id,
+          `SELECT EXISTS(SELECT 1 FROM ${TABLE_CONN_DIRTY} WHERE conn = ?
+           UNION ALL SELECT 1 FROM ${TABLE_CONN_WATCH} WHERE conn = ? AND deadline <= ?) AS present`,
+          session.conn.id, session.conn.id, this.#host.store.now(),
         )
         .one().present === 1
     );

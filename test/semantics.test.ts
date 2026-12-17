@@ -59,13 +59,13 @@ const wire = (version: 2 | 3, ...parts: Arg[]): string => {
   return encoded;
 };
 
-const ld = (text: string) => toLongDouble(encodeUtf8(text));
+const ld = (text: string) => toLongDouble(encodeUtf8(text), 113);
 
 const incrbyfloat = (base: string, increment: string): string => {
   const a = ld(base);
   const b = ld(increment);
   if (a === null || b === null) return "ERR value is not a valid float";
-  const sum = addLongDouble(a, b);
+  const sum = addLongDouble(a, b, 113);
   return sum === null ? "ERR increment would produce NaN or Infinity" : formatLongDouble(sum);
 };
 
@@ -376,7 +376,7 @@ describe("float parsing", () => {
   });
 });
 
-describe("long double increments", () => {
+describe("binary128 long double increments", () => {
   test("repeated decimal increments do not accumulate binary error", () => {
     expect(incrbyfloat("0.1", "0.2")).toBe("0.3");
     expect(incrbyfloat("10.5", "0.1")).toBe("10.6");

@@ -16,7 +16,7 @@ export class Original extends DurableObject<Env> {
     atomically: (run) => this.ctx.storage.transactionSync(run),
   });
 
-  async fetch(req: Request) {
+  override async fetch(req: Request) {
     if (new URL(req.url).pathname === "/_metrics") {
       return Response.json({ ...this.meter, bytes: this.sql.databaseSize, scheduled: await this.ctx.storage.getAlarm() });
     }
@@ -35,7 +35,7 @@ export class Original extends DurableObject<Env> {
     }
   }
 
-  async webSocketMessage(peer: WebSocket, message: ArrayBuffer | string) {
+  override async webSocketMessage(peer: WebSocket, message: ArrayBuffer | string) {
     const start = Date.now();
     this.meter.messages++;
     await this.executor.message(peer, typeof message === "string" ? new TextEncoder().encode(message) : new Uint8Array(message), start);
@@ -43,9 +43,9 @@ export class Original extends DurableObject<Env> {
     this.meter.handlerMs += Date.now() - start;
   }
 
-  webSocketClose(peer: WebSocket) { this.executor.close(peer); peer.close() }
+  override webSocketClose(peer: WebSocket) { this.executor.close(peer); peer.close() }
 
-  async alarm() {
+  override async alarm() {
     this.meter.alarms++;
     this.store.sweep();
     this.executor.reap();

@@ -1,16 +1,13 @@
 import type { ServerWebSocket } from "bun";
 
 import { FakeSqlStorage } from "./sqlite-adapter";
-import { applySchema } from "../src/schema";
 import { Store } from "../src/store";
 import { SessionExecutor, type Peer } from "../src/session";
-import { inMemoryColdBucket } from "../src/tier/bucket";
 import { registry } from "../src/commands";
 
 const PORT = Number(process.env["PORT"] ?? 8787);
 
 const sql = new FakeSqlStorage();
-applySchema(sql);
 const store = new Store(sql);
 
 interface SocketData {
@@ -49,7 +46,7 @@ const peers = new Map<Socket, LocalPeer>();
 const executor = new SessionExecutor({
   sql,
   store,
-  bucket: inMemoryColdBucket(),
+  bucket: null,
   peers: () => peers.values(),
   atomically: (run) => sql.db.transaction(run)(),
 });

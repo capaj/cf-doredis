@@ -205,21 +205,21 @@ describe("the folded string read keeps lazy expiry doing the purging", () => {
     store = new Store(counting, () => clock);
   });
 
-  test("a GET past the deadline replies nil and leaves no rows behind", () => {
+  test("a GET past the deadline replies nil without writing until GC", () => {
     say(clock, "SET", "k", "v", "PX", "100");
-    expect(rowsIn("str", "k")).toBe(1);
     expect(rowsIn("meta", "k")).toBe(1);
 
     clock += 101;
     expect(say(clock, "GET", "k").kind).toBe("null");
 
-    expect(rowsIn("str", "k")).toBe(0);
+    expect(rowsIn("meta", "k")).toBe(1);
+    expect(store.sweep()).toBe(1);
     expect(rowsIn("meta", "k")).toBe(0);
     expect(say(clock, "TYPE", "k").kind).toBe("simple");
     expect(store.typeOf(encodeUtf8("k"))).toBe("none");
   });
 
-  test("MGET past the deadline purges too, and never reports the stale value", () => {
+  test("MGET past the deadline never reports the stale value", () => {
     say(clock, "SET", "gone", "v", "PX", "100");
     say(clock, "SET", "kept", "w");
 
@@ -227,7 +227,8 @@ describe("the folded string read keeps lazy expiry doing the purging", () => {
     const reply = say(clock, "MGET", "gone", "kept");
     expect(reply.kind).toBe("array");
     expect(reply.kind === "array" ? reply.value.map((r) => r.kind) : []).toEqual(["null", "bulk"]);
-    expect(rowsIn("str", "gone")).toBe(0);
+    expect(rowsIn("meta", "gone")).toBe(1);
+    store.sweep();
     expect(rowsIn("meta", "gone")).toBe(0);
   });
 
@@ -240,8 +241,8 @@ describe("the folded string read keeps lazy expiry doing the purging", () => {
 
     expect(counting.queries.length).toBe(1);
     expect(counting.queries[0]).toContain("meta");
-    expect(counting.queries[0]).toContain("str");
-    expect(rowsIn("str", "k")).toBe(1);
+    expect(counting.queries[0]).toContain("val");
+    expect(rowsIn("meta", "k")).toBe(1);
   });
 
   test("the fold still raises WRONGTYPE for another type", () => {
