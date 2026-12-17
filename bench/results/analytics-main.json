@@ -1,0 +1,140 @@
+{
+  "from": "2026-12-17T14:03:00Z",
+  "to": "2026-12-17T14:08:00Z",
+  "queried": "2026-12-17T14:16:58.753Z",
+  "durableObjectsInvocationsAdaptiveGroups": [
+    {
+      "dimensions": {
+        "coloCode": "MXP",
+        "status": "success",
+        "type": "hibernation"
+      },
+      "quantiles": {
+        "cpuTimeP50": 511,
+        "cpuTimeP95": 1791,
+        "cpuTimeP99": 2762,
+        "wallTimeP50": 15243,
+        "wallTimeP99": 85872
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 20,
+        "wallTime": 369291
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "MXP",
+        "status": "success",
+        "type": "http"
+      },
+      "quantiles": {
+        "cpuTimeP50": 292,
+        "cpuTimeP95": 3342,
+        "cpuTimeP99": 3342,
+        "wallTimeP50": 394,
+        "wallTimeP99": 5290869
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 19,
+        "wallTime": 5298443
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "FRA",
+        "status": "success",
+        "type": "hibernation"
+      },
+      "quantiles": {
+        "cpuTimeP50": 198,
+        "cpuTimeP95": 634,
+        "cpuTimeP99": 1866,
+        "wallTimeP50": 301,
+        "wallTimeP99": 3244
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 4237,
+        "wallTime": 2049343
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "MXP",
+        "status": "success",
+        "type": "alarm"
+      },
+      "quantiles": {
+        "cpuTimeP50": 622,
+        "cpuTimeP95": 622,
+        "cpuTimeP99": 622,
+        "wallTimeP50": 16391,
+        "wallTimeP99": 16391
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 1,
+        "wallTime": 16391
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "FRA",
+        "status": "success",
+        "type": "http"
+      },
+      "quantiles": {
+        "cpuTimeP50": 315,
+        "cpuTimeP95": 586,
+        "cpuTimeP99": 756,
+        "wallTimeP50": 154299,
+        "wallTimeP99": 12215686
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 28,
+        "wallTime": 118395363
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "FRA",
+        "status": "success",
+        "type": "alarm"
+      },
+      "quantiles": {
+        "cpuTimeP50": 1899,
+        "cpuTimeP95": 1899,
+        "cpuTimeP99": 1899,
+        "wallTimeP50": 86491,
+        "wallTimeP99": 86491
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 1,
+        "wallTime": 86491
+      }
+    }
+  ],
+  "durableObjectsPeriodicGroups": [
+    {
+      "quantiles": {
+        "memoryUsageBytesP50": 2124225,
+        "memoryUsageBytesP99": 40607644
+      },
+      "sum": {
+        "activeTime": 4191677,
+        "cpuTime": 2184090,
+        "duration": 0.5365346559999999,
+        "exceededCpuErrors": 0,
+        "exceededMemoryErrors": 0,
+        "inboundWebsocketMsgCount": 0,
+        "outboundWebsocketMsgCount": 6069,
+        "rowsRead": 51082,
+        "rowsWritten": 279
+      }
+    }
+  ]
+}

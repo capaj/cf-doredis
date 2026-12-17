@@ -1,0 +1,197 @@
+{
+  "from": "2026-12-17T14:09:00Z",
+  "to": "2026-12-17T14:12:00Z",
+  "queried": "2026-12-17T14:16:59.540Z",
+  "durableObjectsInvocationsAdaptiveGroups": [
+    {
+      "dimensions": {
+        "coloCode": "VIE",
+        "status": "success",
+        "type": "hibernation"
+      },
+      "quantiles": {
+        "cpuTimeP50": 3729,
+        "cpuTimeP95": 7575,
+        "cpuTimeP99": 7575,
+        "wallTimeP50": 21357,
+        "wallTimeP99": 27227
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 19,
+        "wallTime": 382023
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "MXP",
+        "status": "success",
+        "type": "hibernation"
+      },
+      "quantiles": {
+        "cpuTimeP50": 3374,
+        "cpuTimeP95": 13347,
+        "cpuTimeP99": 16446,
+        "wallTimeP50": 22450,
+        "wallTimeP99": 87303
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 21,
+        "wallTime": 512652
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "MXP",
+        "status": "success",
+        "type": "http"
+      },
+      "quantiles": {
+        "cpuTimeP50": 354,
+        "cpuTimeP95": 4735,
+        "cpuTimeP99": 4735,
+        "wallTimeP50": 420,
+        "wallTimeP99": 7475880
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 6,
+        "wallTime": 7478040
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "FRA",
+        "status": "success",
+        "type": "hibernation"
+      },
+      "quantiles": {
+        "cpuTimeP50": 695,
+        "cpuTimeP95": 1648,
+        "cpuTimeP99": 9524,
+        "wallTimeP50": 822,
+        "wallTimeP99": 28651
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 2287,
+        "wallTime": 3558783
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "MXP",
+        "status": "success",
+        "type": "alarm"
+      },
+      "quantiles": {
+        "cpuTimeP50": 264,
+        "cpuTimeP95": 1977,
+        "cpuTimeP99": 1977,
+        "wallTimeP50": 15538,
+        "wallTimeP99": 18212
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 2,
+        "wallTime": 33750
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "VIE",
+        "status": "success",
+        "type": "alarm"
+      },
+      "quantiles": {
+        "cpuTimeP50": 4104,
+        "cpuTimeP95": 4104,
+        "cpuTimeP99": 4104,
+        "wallTimeP50": 60062,
+        "wallTimeP99": 60062
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 1,
+        "wallTime": 60062
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "FRA",
+        "status": "success",
+        "type": "http"
+      },
+      "quantiles": {
+        "cpuTimeP50": 370,
+        "cpuTimeP95": 6241,
+        "cpuTimeP99": 6241,
+        "wallTimeP50": 467,
+        "wallTimeP99": 22235772
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 12,
+        "wallTime": 45523110
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "VIE",
+        "status": "success",
+        "type": "http"
+      },
+      "quantiles": {
+        "cpuTimeP50": 303,
+        "cpuTimeP95": 400,
+        "cpuTimeP99": 400,
+        "wallTimeP50": 410,
+        "wallTimeP99": 491
+      },
+      "sum": {
+        "errors": 0,
+        "requests": 2,
+        "wallTime": 901
+      }
+    },
+    {
+      "dimensions": {
+        "coloCode": "MXP",
+        "status": "clientDisconnected",
+        "type": "alarm"
+      },
+      "quantiles": {
+        "cpuTimeP50": 26,
+        "cpuTimeP95": 26,
+        "cpuTimeP99": 26,
+        "wallTimeP50": 4623,
+        "wallTimeP99": 4623
+      },
+      "sum": {
+        "errors": 1,
+        "requests": 1,
+        "wallTime": 4623
+      }
+    }
+  ],
+  "durableObjectsPeriodicGroups": [
+    {
+      "quantiles": {
+        "memoryUsageBytesP50": 6047083,
+        "memoryUsageBytesP99": 19785620
+      },
+      "sum": {
+        "activeTime": 5213810,
+        "cpuTime": 2905437,
+        "duration": 0.66736768,
+        "exceededCpuErrors": 0,
+        "exceededMemoryErrors": 0,
+        "inboundWebsocketMsgCount": 0,
+        "outboundWebsocketMsgCount": 3075,
+        "rowsRead": 24114,
+        "rowsWritten": 6611
+      }
+    }
+  ]
+}

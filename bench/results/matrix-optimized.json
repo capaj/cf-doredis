@@ -1,0 +1,18 @@
+{
+  "target": "optimized",
+  "upstream": "98768e8124ca24ec3f76211daa45290392f6eefa",
+  "date": "2026-12-17T14:23:51.031Z",
+  "bun": "1.4.4",
+  "connectPingMs": 5.129181999989669,
+  "processes": 2,
+  "startUsage": {
+    "rss": 260947968,
+    "cpu": 190
+  },
+  "endUsage": {
+    "rss": 740868096,
+    "cpu": 67770
+  },
+  "cases": 424,
+  "minimum": 1000
+}

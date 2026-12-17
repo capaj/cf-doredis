@@ -1,0 +1,19 @@
+{
+  "target": "redis",
+  "upstream": "98768e8124ca24ec3f76211daa45290392f6eefa",
+  "date": "2026-12-17T14:23:53.202Z",
+  "bun": "1.4.4",
+  "redis": "Redis server v=7.4.11 malloc=libc bits=64 build=b0c841f0fe2261dd",
+  "connectPingMs": 0.24731199999223463,
+  "processes": 1,
+  "startUsage": {
+    "rss": 6574080,
+    "cpu": 0
+  },
+  "endUsage": {
+    "rss": 9678848,
+    "cpu": 1240
+  },
+  "cases": 424,
+  "minimum": 1000
+}
