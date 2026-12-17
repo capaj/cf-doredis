@@ -15,5 +15,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "shim", "test", "alchemy.run.ts"]
+  "include": ["src", "shim", "test", "sdk", "bench"]
 }

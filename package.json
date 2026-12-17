@@ -1,0 +1,26 @@
+{
+  "name": "cf-radish",
+  "version": "0.2.0",
+  "description": "Redis-compatible SQLite Durable Object and TypeScript client",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": "./sdk/index.ts",
+  "scripts": {
+    "dev": "wrangler dev --local --port 1337",
+    "deploy": "wrangler deploy",
+    "shim": "bun shim/tcp-shim.ts",
+    "test": "bun test ./test ./sdk ./lua",
+    "typecheck": "tsc --noEmit",
+    "diff": "bun bench/differential.ts",
+    "bench": "bun bench/run.ts",
+    "baseline": "bun bench/baseline.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261216.1",
+    "@types/bun": "^1.4.5",
+    "@upstash/redis": "^1.41.1",
+    "typescript": "5.9.3",
+    "wrangler": "^4.175.0"
+  }
+}

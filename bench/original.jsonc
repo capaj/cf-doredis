@@ -1,0 +1,7 @@
+{
+  "name": "radish-original-local-only",
+  "main": "original.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": { "bindings": [{ "name": "DATABASE", "class_name": "Original" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Original"] }]
+}
