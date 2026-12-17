@@ -1,0 +1,15 @@
+node_modules/
+.alchemy/
+.wrangler/
+dist/
+*.log
+.env*
+!.env.example
+.radish-token
+web/dist/
+web/.astro/
+.dev.vars*
+!.dev.vars.example
+.baseline/
+.bench/
+*.sqlite*
