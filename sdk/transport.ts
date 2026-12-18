@@ -213,10 +213,14 @@ export class Transport {
           Authorization: "Bearer " + this.#token,
           ...(encoded ? { "Upstash-Encoding": "base64" } : {}),
         },
-        redirect: "error",
+        redirect: "manual",
         signal: abort.signal,
         body,
       });
+      if (response.status === 0 || (response.status >= 300 && response.status < 400)) {
+        await response.body?.cancel();
+        throw new Error("Redis HTTP redirect refused");
+      }
       const json = await response.json() as { error?: string } | { error?: string; result?: unknown }[];
       if (!Array.isArray(json) && json.error && response.status < 500) {
         if (json.error.startsWith("ERR response exceeds")) throw new Error(json.error);

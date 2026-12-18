@@ -218,6 +218,28 @@ test("HTTP failure after mutation is ambiguous and never retried", async () => {
   expect(control.requests).toBe(2);
 });
 
+test("REST rejects redirects before following or trusting the reply body", async () => {
+  const requests: string[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname;
+      requests.push(path);
+      if (path === "/other") return Response.json({ result: 2 });
+      return Response.json({ error: "ERR fake reply" }, { status: 307, headers: { Location: "/other" } });
+    },
+  });
+  const redis = new Redis({ url: server.url.href, token: "test", transport: "rest" });
+  try {
+    await expect(redis.incr("n")).rejects.toMatchObject({ executionUnknown: true });
+    expect(requests).toEqual(["/"]);
+  } finally {
+    redis.close();
+    await server.stop(true);
+  }
+});
+
 test("failed handshake rejects unsent commands", async () => {
   const { client, control } = fixture();
   const redis = client({ token: "wrong" });
