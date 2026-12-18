@@ -6,6 +6,8 @@ Run from the root of a Git checkout. Local benchmarks require no cloud credentia
 
 For **cf-radish versus Upstash from deployed Cloudflare Workers**, see the [six-location reproduction guide](worker/README.md) and [paired results](worker/results.md). The other remote drivers in this guide use a Bun client and answer a different question.
 
+The [same-app benchmark](embedded/README.md) compares two deployed Workers calling one shared cf-radish object. It isolates the effect of packaging, public REST, direct bindings and moving dependent reads into a single method.
+
 ## Local reference and probes
 
 ```sh

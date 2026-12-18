@@ -33,6 +33,8 @@ try {
 
 Reuse one client across requests in a long-lived process. The example closes it at application exit. `Redis.fromEnv({ db: "cache" })` uses `RADISH_URL` and `RADISH_AUTH_TOKEN`. When both are absent it accepts the standard `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` pair and selects REST. To use fetch explicitly, set `transport: "rest"` in either constructor.
 
+In a Cloudflare Worker, create a client per invocation. [Worker I/O isolation](https://developers.cloudflare.com/workers/observability/errors/#cannot-perform-io-on-behalf-of-a-different-request) prevents reusing an open socket across independent requests. The REST transport rejects redirects without forwarding the token. If the app owns the database, the [native binding example](../bench/embedded/README.md) shows how trusted Worker code can skip the public endpoint entirely.
+
 ## Ordering and failures
 
 * The first operation opens a persistent WebSocket. The client offers `radish` and `auth.<base64url of UTF-8 token>` as subprotocols. The Worker returns only `radish`. Messages contain concatenated binary RESP2 commands. The client sends no keepalives.
