@@ -48,7 +48,7 @@ Each target has 360 hot-key cases covering 64, 256, 1,024, 4,096 and 65,536 byte
 
 ## Embedded cf-radish vs Upstash
 
-The [two-region test](duel/README.md) runs the application and cf-radish in one deployment. Both Worker locations use the same named object and the same Upstash database. Regenerate the [paired latency tables](duel/results.md) with `bun bench/duel/summary.ts --write`.
+The [two-region test](duel/README.md) runs the application and cf-radish in one deployment. Compare the [shared object](duel/results.md) with [independent objects in each Worker location](duel/regional.md). Regenerate with `bun bench/duel/summary.ts --write` and `bun bench/duel/summary.ts --write --regional` respectively.
 
 ## Comparing cf-radish storage layouts
 

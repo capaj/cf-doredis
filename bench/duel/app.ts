@@ -1,9 +1,25 @@
-import { BenchmarkDB } from "../embedded/owner";
+import { BenchmarkDB as EmbeddedDB } from "../embedded/owner";
 import { fixtures } from "../worker/cases";
 import { direct, rest } from "../worker/clients";
 import { pair, samples, trials, type Region, type Row, type Timing, type Trial } from "./cases";
 
-export { BenchmarkDB };
+async function locationCodes() {
+  const [trace, cf] = await Promise.all([
+    fetch("https://www.cloudflare.com/cdn-cgi/trace", { cache: "no-store" }),
+    fetch("https://workers.cloudflare.com/cf.json", { cache: "no-store" }),
+  ]);
+  if (!trace.ok || !cf.ok) throw new Error("Location check failed");
+  return {
+    trace: (await trace.text()).match(/^colo=([A-Z]{3})$/m)?.[1] ?? null,
+    cf: (await cf.json() as { colo?: string }).colo ?? null,
+  };
+}
+
+export class BenchmarkDB extends EmbeddedDB {
+  async locate() {
+    return locationCodes();
+  }
+}
 
 type Env = {
   DATABASE: DurableObjectNamespace<BenchmarkDB> & DurableObjectNamespace;
@@ -37,14 +53,25 @@ export default {
   async fetch(request, env) {
     if (!env.BENCH_TOKEN || request.headers.get("authorization") !== "Bearer " + env.BENCH_TOKEN ||
         request.method !== "POST") return new Response(null, { status: 403 });
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
     const ingress = String(request.cf?.colo ?? "unknown");
     const region = env.REGION;
     if (path === "/ready") return Response.json({ ingress, region });
-    const db = direct(env.DATABASE);
+    const slot = url.searchParams.get("regional");
+    if (slot !== null && !/^[0-9]$/.test(slot)) return new Response(null, { status: 400 });
+    const name = slot === null ? "default" : `${region}-${slot}`;
+    if (path === "/locate" && slot !== null) {
+      const locationHint = region === "us-east-1" ? "enam" : "weur";
+      const stub = env.DATABASE.getByName(name, Number(slot) % 2 ? { locationHint } : {});
+      const [worker, object] = await Promise.all([locationCodes(), stub.locate()]);
+      return Response.json({ region, ingress, name, worker, object });
+    }
+    const db = direct(env.DATABASE, name);
     const redis = rest(env.UPSTASH_URL, env.UPSTASH_TOKEN);
-    const { small, medium, large, chain, writeKey, seed } = dataset("{" + env.PREFIX + "}");
-    if (path === "/seed" && region === "us-east-1") {
+    const prefix = slot === null ? env.PREFIX : env.PREFIX + ":" + region;
+    const { small, medium, large, chain, writeKey, seed } = dataset("{" + prefix + "}");
+    if (path === "/seed" && (region === "us-east-1" || slot !== null)) {
       const pipeline = redis.pipeline();
       for (const { key, value } of seed) pipeline.set(key, value, { ex: ttl, nx: true });
       const local = await db.send(seed.map(({ key, value }) => ["SET", key, value, "EX", ttl, "NX"]));
@@ -62,7 +89,7 @@ export default {
     const index = Number(match?.[2]);
     if (!trials.includes(trial) || !(index < samples)) return new Response(null, { status: 404 });
     const i = index % small.length;
-    const row: Row = { index, trial, ingress, region, ms: blank() };
+    const row: Row = { index, trial, ingress, region, ms: blank(), ...(slot !== null && { name }) };
     if (trial === "get") row.repeat = blank();
     for (const provider of pair(index, trial)) {
       const embedded = provider === "embedded";
@@ -80,11 +107,11 @@ export default {
           ok = await client.set(writeKey(i), item.value, { ex: ttl }) === "OK";
         } else if (trial === "chain") {
           const key = chain[i]!.session;
-          const answer = embedded ? await env.DATABASE.getByName("default").lookup(key, 3)
+          const answer = embedded ? await env.DATABASE.getByName(name).lookup(key, 3)
             : await redis.eval(script, [key], []);
           ok = answer === item.value;
         } else if (trial === "rpc" && embedded) {
-          ok = await env.DATABASE.getByName("default").lookup(item.key, 1) === item.value;
+          ok = await env.DATABASE.getByName(name).lookup(item.key, 1) === item.value;
         } else {
           ok = await client.get(item.key) === item.value;
         }

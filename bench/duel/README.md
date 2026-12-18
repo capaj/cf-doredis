@@ -1,8 +1,32 @@
 # Embedded cf-radish vs Upstash from Workers in two regions
 
+## An independent object at each Worker location
+
+The [regional run](regional.md) on 18 December 2026 used one object per location with the same cf-radish engine, clients, fixture sizes, four lanes and paired operations as the [single-object run](results.md). In each region 896 Worker invocations produced 1,024 valid pairs with no missing responses. The slowest cf-radish operation was 35 ms in Ashburn and 26 ms in Frankfurt. The earlier multi-second stalls did not recur in this short run. Their cause remains unknown.
+
+| Median time inside the Worker | Ashburn cf-radish | Ashburn Upstash | Frankfurt cf-radish | Frankfurt Upstash |
+| --- | ---: | ---: | ---: | ---: |
+| First GET, 256 B | 7 ms | 6 ms | 5 ms | 95 ms |
+| Second GET, another key | 3 ms | 5 ms | 2 ms | 95 ms |
+| Both GETs sequentially | 10 ms | 12 ms | 8 ms | 191 ms |
+| Eight 4 KiB GETs in a pipeline | 8 ms | 6 ms | 6 ms | 97 ms |
+| SET EX, 256 B | 15 ms | 6 ms | 21 ms | 95 ms |
+
+**Ashburn is the closer geographic comparison.** Upstash had lower medians in seven of the eight individual cases. The second GET reused the existing stub or REST client, and cf-radish won 122 of 128 pairs. Summing both GET times per invocation gave cf-radish 85 wins out of 128, with p95 of 15 vs 24 ms. Both GETs together are a derived statistic. Their keys were already known so applications could also batch them.
+
+**Frankfurt shows the effect of locality.** cf-radish won all 1,024 pairs. The first GET fell from 102 ms in the prior shared-object run to 5 ms with a local object. We used one new temporary Upstash endpoint for both regions. Both addresses resolved to EC2 us-east-1 per [AWS ranges](https://docs.aws.amazon.com/vpc/latest/userguide/aws-ip-ranges.html) published 2026-12-18 01:07:05 UTC. The Frankfurt test therefore includes a transatlantic trip for Upstash. No Frankfurt Upstash instance or read replica was tested. The two cf-radish databases are independent, with no replication or shared write consistency. This topology suits regional keyspaces or independently seeded caches.
+
+### How placement was checked
+
+Every response had the expected `cf-placement` header. Before and after each timed run, the Worker and the actual benchmark object each fetched Cloudflare's `/cdn-cgi/trace` and `workers.cloudflare.com/cf.json`. All four codes matched the Worker placement, saved in the [Ashburn](../results/duel-regional-us-east-1.json) and [Frankfurt](../results/duel-regional-eu-central-1.json) data. These probes indicate matching Cloudflare network locations. They cannot establish a shared machine or rack. Namespace analytics returned no samples for the measured window.
+
+We took the first object with matching codes, before timing any client operations. Ashburn slot 0 reported IAD. Frankfurt slots 0 and 1 reported AMS and slot 2 reported FRA. Even slots use ordinary first access from the placed Worker. Odd slots supply a [location hint](https://developers.cloudflare.com/durable-objects/reference/data-location/) for eastern North America or western Europe. Cloudflare decides placement. The match rate in this tiny sample does not predict the odds of automatic colocation.
+
+## One object shared by both regions
+
 **Upstash had the lower median in every tested case in both locations.** In this 18 December 2026 run, a 256 B GET from Ashburn took 14 ms median via a native cf-radish binding and 6 ms via Upstash REST. From Frankfurt the medians were 102 and 96 ms. cf-radish won 9 of 128 and 30 of 128 pairs respectively. The [full results](results.md) include all three percentiles, median paired differences, wins, losses and ties.
 
-## What the comparison covers
+### What the single-object comparison covers
 
 One application Worker exported the [embedded Durable Object](../embedded/owner.ts) with cf-radish engine `4196e4a`, the integer SQLite layout and R2 disabled. Both providers stored the same 48 short-lived fixtures. The application first ran in Ashburn, created a single named object and populated both databases. We redeployed the same application with Frankfurt placement, retained its namespace and read the original data. Both runs used exactly one object and one Upstash endpoint. No regional data copies, cache, public cf-radish gateway or separate database Worker participated.
 
@@ -13,7 +37,7 @@ One application Worker exported the [embedded Durable Object](../embedded/owner.
 - GET results and all eight ordered pipeline values were validated byte for byte. Each pipeline used one round trip per provider. SET overwrote one of eight keys and refreshed its 1,800-second expiry. Both replies had to be OK. The extra RPC GET case called the benchmark subclass directly and compared with Upstash GET. For three dependent keys (session → user → profile), cf-radish used one RPC with three dispatcher calls. Upstash used a single [EVAL](https://upstash.com/docs/redis/sdks/ts/commands/scripts/eval) with the equivalent three GETs. The custom RPC methods are benchmark examples.
 - [performance.now()](https://developers.cloudflare.com/workers/runtime-apis/performance/) measured complete operations inside the deployed Worker, through decoded responses. This clock advances across I/O and cannot isolate CPU. Measurements exclude user-to-edge time and the forwarding from ingress to the application. This is a latency comparison under four concurrent invocations, with a small hot dataset. It provides no saturation or sustained throughput estimate.
 
-## Outliers and interpretation
+### Outliers and interpretation
 
 The [Ashburn run](../results/duel-us-east-1.json) and [Frankfurt run](../results/duel-eu-central-1.json) each completed 896 invocations, including 128 repeat reads, for 1,024 paired timings per location. No invocation was missing and no validation failed. A few retrievals on cf-radish had a lower p99, but at 128 pairs this is only the second-slowest observation. Do not infer generally better tail latency from that percentile.
 
@@ -43,7 +67,35 @@ bun run wrangler deploy -c .bench/duel/us-east-1.json --secrets-file .bench/duel
 bun bench/duel/run.ts ready us-east-1 --bounded
 ```
 
-Check placement and wait for propagation before seeding. Use only one seed operation. Keep both runs inside the 30-minute fixture expiry. Repeat the readiness check after the location change. The probes exercise every trial once before the measured requests.
+### Regional run
+
+After the setup above, run `bun bench/duel/run.ts locate us-east-1 --bounded --regional=0`. Compare the last three letters of `placement` with both codes in `worker` and `object`. If they differ, increment the slot up to 9. Stop at the first match. If no slot matches, report the mismatch. The runner checks placement again at both ends of a timed run. Substitute your matching slot throughout. Clean each region before changing the deployment. Keys expire after 30 minutes as a fallback.
+
+```sh
+export SLOT=0
+for action in seed probe run clean
+do
+  bun bench/duel/run.ts "$action" us-east-1 --bounded --regional="$SLOT" || break
+done
+bun run wrangler deploy -c .bench/duel/eu-central-1.json --secrets-file .bench/duel/secrets.json
+bun bench/duel/run.ts ready eu-central-1 --bounded
+bun bench/duel/run.ts locate eu-central-1 --bounded --regional=0
+```
+
+Repeat the location check in Frankfurt and set `SLOT` to the first match there. After the run, use the teardown instructions below. The offline validation command is `bun bench/duel/summary.ts --check --regional`.
+
+```sh
+export SLOT=2
+for action in seed probe run clean
+do
+  bun bench/duel/run.ts "$action" eu-central-1 --bounded --regional="$SLOT" || break
+done
+bun bench/duel/summary.ts --write --regional
+```
+
+### Shared-object run
+
+For the original experiment start from the Ashburn setup above. Check placement and wait for propagation before seeding. Use only one seed operation. Keep both runs inside the 30-minute fixture expiry. Repeat the readiness check after the location change. The probes exercise every trial once before the measured requests.
 
 ```sh
 bun bench/duel/run.ts seed us-east-1 --bounded
@@ -56,7 +108,9 @@ bun bench/duel/run.ts run eu-central-1 --bounded
 bun bench/duel/summary.ts --write
 ```
 
-Clean up even on interruption, specifying the currently deployed region. The cleanup path deletes only the prefixed fixtures. Check both deletion counts. Deleting the temporary script removes its namespace. Remove the temporary secret file too.
+### Teardown
+
+Clean up even on interruption, specifying the currently deployed region. For an interrupted regional run include `--regional="$SLOT"` on the clean command. Skip that command if the regional loop already cleaned the data. The cleanup path deletes only the prefixed fixtures. Check both deletion counts. Deleting the temporary script removes its namespace. Remove the temporary secret file too.
 
 ```sh
 bun bench/duel/run.ts clean eu-central-1 --bounded
