@@ -16,7 +16,7 @@ export async function prepareBaseline() {
   await $`mkdir -p .baseline && git archive ${sha} src test/local-server.ts test/sqlite-adapter.ts | tar -xf - -C .baseline`;
 }
 
-export async function local(target: "original" | "optimized" | "lua" | "layout", port: number, scoped = false) {
+export async function local(target: "original" | "optimized" | "lua" | "layout", port: number, scoped = false, layout?: "integer" | "blob") {
   if (target === "original") await prepareBaseline();
   const folder = await mkdtemp(join(tmpdir(), "radish-"));
   const token = crypto.randomUUID();
@@ -26,7 +26,8 @@ export async function local(target: "original" | "optimized" | "lua" | "layout",
     : ["--var", "RADISH_AUTH_TOKEN:" + token];
   const proc = Bun.spawn(["node", "node_modules/wrangler/bin/wrangler.js", "dev", "--local", "--config", config,
     "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", "0", "--persist-to", folder,
-    ...credentials, "--var", "RADISH_METRICS:1", "--show-interactive-dev-session=false"],
+    ...credentials, "--var", "RADISH_METRICS:1", ...(layout ? ["--var", "RADISH_META_LAYOUT:" + layout] : []),
+    "--show-interactive-dev-session=false"],
     { stdout:"ignore", stderr:"inherit", env:{...process.env, WRANGLER_HIDE_BANNER:"true", WRANGLER_SEND_METRICS:"false"} });
   async function stop() {
     proc.kill();

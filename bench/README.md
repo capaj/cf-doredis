@@ -46,6 +46,23 @@ Each target has 360 hot-key cases covering 64, 256, 1,024, 4,096 and 65,536 byte
 - Each CSV row reports workload shape, logical group `size`, total `n`, erroneous commands, successful commands/s, nearest-rank p50/p95/p99 in milliseconds per call or group, elapsed ms, process CPU ms, RSS bytes, SQL reads and writes, schedules, deliveries, inbound frames and handler clock milliseconds. Divide event totals by `n` for per-command counts. Empty fields mean unavailable. Group latency includes queueing and response decoding. Never divide it by batch size to infer the latency a caller saw.
 - Linux process CPU comes from `/proc` and is quantized to kernel ticks. RSS is sampled at case end. Wrangler samples sum the workerd subprocesses, including local proxy/runtime overhead. These values cannot be compared to the Workers isolate limit. `handlerMs` can remain zero while work is executing. Summary JSON includes time to the initial PING with connection and process totals. The suite does not model open-loop arrivals, loss of a region or capacity under saturation.
 
+## Comparing cf-radish storage layouts
+
+Run `bun bench/storage.ts` to test both layouts on local workerd. Results go to `.bench/storage-{blob,integer}.json`. The [driver](storage.ts) uses the SDK against the authenticated Worker. It measures the change in `sql.databaseSize` after inserts, the cursor totals for each phase, and the original command and expiry probes. It checks every returned byte. A failed write budget, alarm on a plain operation, unexpected layout or interrupted measurement fails the run.
+
+Each layout gets six fresh objects, plus a hash collision case and a command probe. Five use increasing 17-byte keys with 64 B, 256 B, 1 KiB, 4 KiB and 64 KiB binary values. The last uses 4,096 1 KiB values with keys permuted by multiplying the index by 2,063 modulo 4,096. Xorshift32 seeds differ per value and between phases. Each run inserts 8,256 keys, overwrites 5,320 and reads those 5,320 back, plus the small probes, setup and cleanup. The initial SQLite size, including connection setup, is excluded from expansion. The metrics include the first mutation's initialization reads. Hibernation and propagation can interrupt a measurement.
+
+To reproduce the deployed measurements, use the isolated account and token setup below, with a single disposable Worker. Wait for each deployment to propagate before running its driver. Each command with `--bounded` saves one [blob](results/storage-blob.json) or [integer](results/storage-integer.json) result. These are storage tests. Earlier throughput and latency evidence used the blob layout.
+
+```sh
+bun run wrangler deploy --name your-unique-radish-bench --var RADISH_METRICS:1 --var RADISH_META_LAYOUT:blob --secrets-file .dev.vars
+export RADISH_URL=https://your-unique-radish-bench.your-subdomain.workers.dev
+bun --env-file=.dev.vars bench/storage.ts --bounded blob
+bun run wrangler deploy --name your-unique-radish-bench --var RADISH_METRICS:1 --var RADISH_META_LAYOUT:integer --secrets-file .dev.vars
+bun --env-file=.dev.vars bench/storage.ts --bounded integer
+bun run wrangler delete your-unique-radish-bench
+```
+
 ## Bounded remote runs
 
 Use an isolated, authenticated Worker on a paid account you control. The following commands provision a new test Worker and may incur charges. Use an unused name and an ignored `.dev.vars` with a fresh `RADISH_AUTH_TOKEN` only. Keep the token away from source control and process arguments. Deploy the main Worker with R2 and observability disabled, metrics enabled and the generated URL in `RADISH_URL`. The recorded runs used core revision `7d8ec184be8010bd1195e0fa910cae86770032fa` and a European client. Reproduce that revision's server separately from the benchmark drivers if comparing exact release behavior.

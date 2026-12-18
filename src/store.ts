@@ -10,6 +10,7 @@ import {
   TIER_WARM,
   TYPE_TABLE,
   applySchema,
+  type MetaLayout,
   type SqlBinding,
   type SqlRow,
   type SqlRowShape,
@@ -17,6 +18,7 @@ import {
   type SqlValue,
 } from "./schema";
 import { GLOB_PATTERN_TOO_LONG, WRONGTYPE, fail } from "./errors";
+import { MetaTable, type MetaRow, type Position } from "./meta";
 import { type KeyType, encodeUtf8 } from "./types";
 
 const ABANDONED_CURSOR_AFTER_MS = 60_000;
@@ -224,11 +226,6 @@ class ByteGlobRegExp extends RegExp {
 
 export const globToRegExp = (pattern: string): RegExp => new ByteGlobRegExp(pattern);
 
-interface MetaRow {
-  readonly type: string;
-  readonly expire_at: number | null;
-}
-
 const NO_MEMOIZED_EPOCH = Number.NaN;
 
 const KEY_IS_ABSENT = null;
@@ -250,6 +247,7 @@ interface CandidateRow {
 
 interface KeyPageRow extends MetaRow {
   key: SqlValue;
+  position?: string;
 }
 
 interface CountRow {
@@ -269,18 +267,20 @@ export const SCAN_CURSOR_EXPIRED = null;
 
 export class Store {
   readonly sql: SqlStorage;
+  readonly meta: MetaTable;
   readonly #clock: () => number;
   #memoizedKey: Uint8Array | null = null;
   #memoizedRow: MetaRow | typeof KEY_IS_ABSENT = KEY_IS_ABSENT;
+  #memoizedPosition: Position | undefined;
   #memoizedAt = NO_MEMOIZED_EPOCH;
 
   #pendingExpiry: number | null = null;
   #commandTime: number | undefined;
 
-  constructor(sql: SqlStorage, clock: () => number = Date.now, readonly tiered = false) {
+  constructor(sql: SqlStorage, clock: () => number = Date.now, readonly tiered = false, initial?: MetaLayout) {
     this.sql = sql;
     this.#clock = clock;
-    applySchema(sql, tiered);
+    this.meta = new MetaTable(sql, applySchema(sql, tiered, initial));
   }
 
   now(): number {
@@ -310,12 +310,28 @@ export class Store {
     }
   }
 
+  #position(key: Uint8Array): Position | undefined {
+    if (!this.meta.integer) return undefined;
+    if (this.#memoizedKey === key && this.#memoizedAt === this.now() && this.#memoizedPosition) {
+      return this.#memoizedPosition;
+    }
+    return this.meta.locate(key).position;
+  }
+
+  transferMeta(from: Uint8Array, to: Uint8Array, copy: boolean): void {
+    this.meta.transfer(from, to, this.#position(to), copy);
+    this.#forgetEveryKey();
+  }
+
+  addCardinality(key: Uint8Array, type: KeyType, delta: number): void {
+    this.meta.upsert(key, this.#position(key), "type, card", [type, delta], "card = card + excluded.card");
+    this.#forgetEveryKey();
+  }
+
   putString(key: Uint8Array, value: Uint8Array, deadline: number | null, previous: KeyType): void {
-    this.sql.exec(
-      `INSERT INTO meta (key, type, val, expire_at) VALUES (?, 'string', ?, ?)
-       ON CONFLICT(key) DO UPDATE SET type = 'string', val = excluded.val,
-         card = NULL, expire_at = excluded.expire_at`,
-      key, value, deadline,
+    this.meta.upsert(
+      key, this.#position(key), "type, val, expire_at", ["string", value, deadline],
+      "type = 'string', val = excluded.val, card = NULL, expire_at = excluded.expire_at",
     );
     if (previous !== "none" && previous !== "string") {
       this.sql.exec(`DELETE FROM ${TYPE_TABLE[previous]} WHERE key = ?`, key);
@@ -341,11 +357,11 @@ export class Store {
     ...alsoSelectBindings: SqlBinding[]
   ): (MetaRow & T) | undefined {
     const nowMs = this.now();
-    const row = this.sql
-      .exec<MetaRow & T>(
-        `SELECT type, expire_at, ${alsoSelect} FROM ${TABLE_META} WHERE key = ?`,
-        ...alsoSelectBindings,
+    const row = this.meta
+      .byKey<MetaRow & T>(
+        `SELECT type, expire_at, ${alsoSelect} FROM ${TABLE_META}`,
         key,
+        ...alsoSelectBindings,
       )
       .toArray()[0];
 
@@ -371,16 +387,15 @@ export class Store {
   }
 
   track(key: Uint8Array, type: KeyType): void {
-    const deadline = this.typeOf(key) === "none" ? null : (this.#metaRow(key)?.expire_at ?? null);
-    this.#forgetEveryKey();
+    const previous = this.typeOf(key);
+    const deadline = previous === "none" ? null : (this.#metaRow(key)?.expire_at ?? null);
     if (!this.tiered) {
-      this.sql.exec(
-        "INSERT INTO meta (key, type) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET type = excluded.type WHERE type != excluded.type",
-        key, type,
-      );
+      if (previous === type) return;
+      this.meta.upsert(key, this.#position(key), "type", [type], "type = excluded.type");
       this.#remember(key, { type, expire_at: deadline });
       return;
     }
+    this.#forgetEveryKey();
     this.sql.exec(
       `INSERT INTO ${TABLE_META} (key, type, expire_at, tier, r2_version, touched_at)
        VALUES (?, ?, NULL, ?, NULL, ?)
@@ -404,7 +419,7 @@ export class Store {
   }
 
   untrack(key: Uint8Array): void {
-    this.sql.exec(`DELETE FROM ${TABLE_META} WHERE key = ?`, key);
+    this.meta.byKey("DELETE FROM meta", key);
     this.#remember(key, KEY_IS_ABSENT);
   }
 
@@ -537,7 +552,7 @@ export class Store {
       this.#purge(key, type);
       return true;
     }
-    this.sql.exec(`UPDATE ${TABLE_META} SET expire_at = ? WHERE key = ?`, atMs, key);
+    this.meta.byKey("UPDATE meta SET expire_at = ?", key, atMs);
     this.#remember(key, { type, expire_at: atMs });
     this.#schedule(atMs);
     return true;
@@ -559,10 +574,7 @@ export class Store {
     const type = this.typeOf(key);
     if (type === "none") return false;
     if (this.#metaRow(key)?.expire_at == null) return false;
-    this.sql.exec(
-      `UPDATE ${TABLE_META} SET expire_at = NULL WHERE key = ? AND expire_at IS NOT NULL`,
-      key,
-    );
+    this.meta.byKey("UPDATE meta SET expire_at = NULL", key);
     this.#remember(key, { type, expire_at: null });
     return true;
   }
@@ -598,7 +610,7 @@ export class Store {
     const limit = Math.max(1, Math.trunc(count));
     this.#collectAbandonedCursors(cursor);
 
-    let resumeAfter: Uint8Array | null = null;
+    let resumeAfter: Uint8Array | string | null = null;
     if (cursor !== CURSOR_EXHAUSTED) {
       resumeAfter = this.#resumePosition(cursor);
       if (resumeAfter === null) {
@@ -607,18 +619,17 @@ export class Store {
       }
     }
 
-    const rows =
-      resumeAfter === null ? this.#firstKeyPage(limit) : this.#keyPageAfter(resumeAfter, limit);
+    const rows = this.#keyPage(resumeAfter, limit);
 
     const pattern = match === undefined ? null : ensureMatchable(patternBytes(match));
     const nowMs = this.now();
     const keys: Uint8Array[] = [];
     const expired: { key: Uint8Array; type: string }[] = [];
-    let examinedLast: Uint8Array | null = null;
+    let examinedLast: Uint8Array | string | null = null;
 
     for (const row of rows) {
       const key = asBytes(row.key);
-      examinedLast = key;
+      examinedLast = row.position ?? key;
 
       if (deadlineReached(row.expire_at, nowMs)) {
         expired.push({ key, type: row.type });
@@ -686,9 +697,10 @@ export class Store {
       .toArray()[0];
   }
 
-  #remember(key: Uint8Array, row: MetaRow | typeof KEY_IS_ABSENT, nowMs = this.now()): void {
+  #remember(key: Uint8Array, row: MetaRow | typeof KEY_IS_ABSENT, nowMs = this.now(), position?: Position): void {
     this.#memoizedKey = key;
     this.#memoizedRow = row;
+    this.#memoizedPosition = position;
     this.#memoizedAt = nowMs;
   }
 
@@ -702,16 +714,14 @@ export class Store {
       return this.#memoizedRow ?? undefined;
     }
 
-    const row = this.sql
-      .exec<MetaRow>(`SELECT type, expire_at FROM ${TABLE_META} WHERE key = ?`, key)
-      .toArray()[0];
-    this.#remember(key, row ?? KEY_IS_ABSENT, nowMs);
-    return row;
+    const { row, position } = this.meta.locate(key);
+    this.#remember(key, row, nowMs, position);
+    return row ?? undefined;
   }
 
   #purge(key: Uint8Array, type: string): void {
     this.#remember(key, KEY_IS_ABSENT);
-    this.sql.exec(`DELETE FROM ${TABLE_META} WHERE key = ?`, key);
+    this.meta.byKey("DELETE FROM meta", key);
 
     if (!this.tiered && type === "string") return;
     const owned = valueTableOf(type);
@@ -736,33 +746,27 @@ export class Store {
     );
   }
 
-  #firstKeyPage(limit: number): KeyPageRow[] {
+  #keyPage(after: Uint8Array | string | null, limit: number): KeyPageRow[] {
+    const order = this.meta.integer ? "id" : "key";
+    const position = this.meta.integer ? ", CAST(id AS TEXT) AS position" : "";
+    const where = after === null ? "" : ` WHERE ${order} > ?`;
     return this.sql
       .exec<KeyPageRow>(
-        `SELECT key, type, expire_at FROM ${TABLE_META} ORDER BY key LIMIT ?`,
+        `SELECT key, type, expire_at${position} FROM ${TABLE_META}${where} ORDER BY ${order} LIMIT ?`,
+        ...(after === null ? [] : [after]),
         limit,
       )
       .toArray();
   }
 
-  #keyPageAfter(after: Uint8Array, limit: number): KeyPageRow[] {
-    return this.sql
-      .exec<KeyPageRow>(
-        `SELECT key, type, expire_at FROM ${TABLE_META} WHERE key > ? ORDER BY key LIMIT ?`,
-        after,
-        limit,
-      )
-      .toArray();
-  }
-
-  #resumePosition(cursor: number): Uint8Array | null {
+  #resumePosition(cursor: number): Uint8Array | string | null {
     const row = this.sql
       .exec<{ last: SqlValue }>(`SELECT last FROM ${TABLE_SCAN_CURSOR} WHERE id = ?`, cursor)
       .toArray()[0];
-    return row === undefined ? null : asBytes(row.last);
+    return row === undefined ? null : typeof row.last === "string" ? row.last : asBytes(row.last);
   }
 
-  #rememberPosition(id: number, last: Uint8Array): void {
+  #rememberPosition(id: number, last: Uint8Array | string): void {
     this.sql.exec(
       `INSERT INTO ${TABLE_SCAN_CURSOR} (id, last, touched) VALUES (?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET last = excluded.last, touched = excluded.touched`,

@@ -9,6 +9,7 @@ import {
   toLongDouble,
 } from "../src/commands/spec";
 import { formatDouble } from "../src/dtoa";
+import { keyHash } from "../src/meta";
 import { encodeReply } from "../src/resp";
 import { applySchema, type SqlStorage } from "../src/schema";
 import { Store } from "../src/store";
@@ -161,6 +162,77 @@ describe("expiry deadline range", () => {
   });
 });
 
+describe("integer primary key storage", () => {
+  const a = "user:162383";
+  const b = "user:379598";
+
+  test("the stored hash stays stable for binary keys and colliding keys", () => {
+    expect(keyHash(new Uint8Array([0, 255, 1, 128]))).toBe(1569088649);
+    for (const key of [a, b]) expect(keyHash(encodeUtf8(key))).toBe(4277017173);
+    expect(store.meta.integer).toBe(true);
+    const indexes = sql.exec("PRAGMA index_list(meta)").toArray();
+    expect(indexes.map(i => i.name)).toEqual(["meta_expire"]);
+    expect(indexes[0]?.partial).toBe(1);
+  });
+
+  test("a hole before a colliding key cannot create a duplicate after restart", () => {
+    r("MSET", a, "1", b, "2", b, "3");
+    expect(r("MGET", a, b)).toEqual(["1", "3"]);
+    expect(r("DEL", a)).toBe(1);
+    store = new Store(sql, () => clock, false, "blob");
+    expect(store.meta.integer).toBe(true);
+    expect(r("SET", b, "4", "XX")).toBe("OK");
+    expect(r("INCR", b)).toBe(5);
+    expect(r("SET", a, "6", "NX")).toBe("OK");
+    expect(r("DBSIZE")).toBe(2);
+    expect(r("MGET", a, b)).toEqual(["6", "5"]);
+    const [cursor, first] = r("SCAN", 0, "COUNT", 1) as [string, string[]];
+    store = new Store(sql, () => clock);
+    const [next, second] = r("SCAN", cursor, "COUNT", 1) as [string, string[]];
+    expect([...first, ...second]).toEqual([a, b]);
+    expect(r("SCAN", next, "COUNT", 1)).toEqual(["0", []]);
+  });
+
+  test("COPY, RENAME, collections and expiration stay independent within a bucket", () => {
+    r("SET", a, "payload", "PX", 10);
+    expect(r("COPY", a, b)).toBe(1);
+    expect(r("PERSIST", b)).toBe(1);
+    clock += 11;
+    expect(r("GET", a)).toBeNull();
+    expect(store.sweep()).toBe(1);
+    expect(r("GET", b)).toBe("payload");
+    expect(r("RENAME", b, a)).toBe("OK");
+    expect(r("HSET", b, "field", "1")).toBe(1);
+    expect(r("HLEN", b)).toBe(1);
+    expect(r("GET", a)).toBe("payload");
+    expect(r("RENAME", b, "third")).toBe("OK");
+    expect(r("RENAME", "third", b)).toBe("OK");
+    expect(r("HGET", b, "field")).toBe("1");
+    expect(r("SET", b, "two")).toBe("OK");
+    expect(r("MGET", a, b)).toEqual(["payload", "two"]);
+    expect(r("RENAME", b, a)).toBe("OK");
+    expect(r("MGET", a, b)).toEqual(["two", null]);
+    expect(r("DBSIZE")).toBe(1);
+  });
+
+  test("a previous unified database opens without rewriting keys or its scan cursor", () => {
+    sql = new FakeSqlStorage();
+    sql.exec(`CREATE TABLE meta (key BLOB PRIMARY KEY, type TEXT NOT NULL, expire_at INTEGER,
+              card INTEGER, val BLOB) WITHOUT ROWID`);
+    sql.exec("INSERT INTO meta(key, type, val) VALUES (?, 'string', ?)", encodeUtf8(a), encodeUtf8("42"));
+    store = new Store(sql, () => clock);
+    expect(store.meta.integer).toBe(false);
+    expect(r("INCR", a)).toBe(43);
+    expect(r("COPY", a, b)).toBe(1);
+    const [cursor] = r("SCAN", 0, "COUNT", 1) as [string, string[]];
+    store = new Store(sql, () => clock);
+    expect(r("SCAN", cursor, "COUNT", 5)).toEqual(["0", [b]]);
+    expect(r("GET", b)).toBe("43");
+    expect(r("RENAME", b, "third")).toBe("OK");
+    expect(r("GET", "third")).toBe("43");
+  });
+});
+
 describe("SCAN cursor guarantees", () => {
   const fill = (count: number): void => {
     for (let i = 0; i < count; i++) r("SET", `key:${i}`, "v");
@@ -198,8 +270,11 @@ describe("SCAN cursor guarantees", () => {
     expect(r("SCAN", "18446744073709551616")).toBe("ERR invalid cursor");
     expect(r("SCAN", "-1")).toBe("ERR invalid cursor");
     expect(r("SCAN", "abc")).toBe("ERR invalid cursor");
-    expect(r("SCAN", "0000")).toEqual(["0", ["key:0", "key:1", "key:2"]]);
-    expect(r("SCAN", "+0")).toEqual(["0", ["key:0", "key:1", "key:2"]]);
+    for (const zero of ["0000", "+0"]) {
+      const [next, keys] = r("SCAN", zero) as [string, string[]];
+      expect(next).toBe("0");
+      expect(keys.sort()).toEqual(["key:0", "key:1", "key:2"]);
+    }
     expect(r("SCAN", "0x10")).toBe("ERR invalid cursor");
     expect(r("SCAN", "1 ")).toBe("ERR invalid cursor");
   });

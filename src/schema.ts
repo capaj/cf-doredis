@@ -148,26 +148,29 @@ const TIER_SCHEMA: readonly string[] = [
   ]),
 ];
 
-export const SCHEMA = [
+export type MetaLayout = "integer" | "blob";
+
+const createMeta = (layout: MetaLayout) =>
   `CREATE TABLE IF NOT EXISTS meta (
-     key BLOB PRIMARY KEY,
+     ${layout === "integer" ? "id INTEGER PRIMARY KEY, key BLOB NOT NULL" : "key BLOB PRIMARY KEY"},
      type TEXT NOT NULL,
      expire_at INTEGER,
      card INTEGER,
      val BLOB
-   ) WITHOUT ROWID`,
-  "CREATE INDEX IF NOT EXISTS meta_expire ON meta(expire_at) WHERE expire_at IS NOT NULL",
-  ...COMMON_TABLES,
-];
+   )${layout === "blob" ? " WITHOUT ROWID" : ""}`;
 
-export const applySchema = (sql: SqlStorage, tiered = false): void => {
+export const applySchema = (sql: SqlStorage, tiered = false, initial: MetaLayout = "integer"): MetaLayout => {
   if (!tiered) {
+    if (initial !== "integer" && initial !== "blob") throw new Error("Invalid RADISH_META_LAYOUT");
     const existing = sql.exec<{sql: string}>("SELECT sql FROM sqlite_master WHERE name = 'meta'").toArray()[0];
     if (existing && !/\bval BLOB\b/i.test(existing.sql)) {
       throw new Error("Legacy split tables require export to a fresh namespace before disabling tiering");
     }
-    for (const statement of SCHEMA) sql.exec(statement);
-    return;
+    const layout = existing ? (/\bid INTEGER PRIMARY KEY\b/i.test(existing.sql) ? "integer" : "blob") : initial;
+    sql.exec(createMeta(layout));
+    sql.exec("CREATE INDEX IF NOT EXISTS meta_expire ON meta(expire_at) WHERE expire_at IS NOT NULL");
+    for (const statement of COMMON_TABLES) sql.exec(statement);
+    return layout;
   }
   for (const statement of [...TIER_TABLES, ...COMMON_TABLES]) sql.exec(statement);
   for (const statement of COLUMNS_ADDED_TO_EXISTING_META) {
@@ -178,4 +181,5 @@ export const applySchema = (sql: SqlStorage, tiered = false): void => {
     }
   }
   for (const statement of TIER_SCHEMA) sql.exec(statement);
+  return "blob";
 };

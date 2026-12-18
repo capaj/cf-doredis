@@ -1,4 +1,4 @@
-# Technical validation · 17 December 2026
+# Technical validation · 18 December 2026
 
 **The prototype meets the simple-operation write targets.** In a deployed SQLite Durable Object, GET hits read one row, regular SET and INCR each wrote one row, and reads with a pending TTL scheduled no alarms. On one European path, four sockets sustained about 2,072 commands/s for 46 seconds with 99% reads of 256 B and eight commands per frame. This is a demonstrated operating point. Production capacity, tail latency under saturation, metering at scale and recovery from service failures remain open.
 
@@ -21,13 +21,13 @@ The registry has 124 command names and the session adds 12 with two overlaps, fo
 
 ## Storage and expiration
 
-The primary table is `meta(key BLOB PRIMARY KEY, type TEXT NOT NULL, expire_at INTEGER, card INTEGER, val BLOB) WITHOUT ROWID`. Only expiring rows enter `meta_expire`. Collection members use separate tables. Sorted sets need a score index in addition to the member key. Aggregate cardinality is maintained or computed on demand. A cardinality lookup can therefore write. Replacing a large collection with a short string can delete many rows. The one-write guarantee applies to simple strings without such cleanup, session spills, WATCH bookkeeping or TTL index changes.
+Fresh databases store `meta(id INTEGER PRIMARY KEY, key BLOB NOT NULL, type TEXT NOT NULL, expire_at INTEGER, card INTEGER, val BLOB)`. The [lookup code](src/meta.ts) uses the integer primary key and compares the full Redis key. The earlier cf-radish layout uses `key BLOB PRIMARY KEY` with `WITHOUT ROWID`. Only expiring rows enter `meta_expire`. Collection members use separate tables. Sorted sets need a score index in addition to the member key. Aggregate cardinality is maintained or computed on demand. A cardinality lookup can therefore write. Replacing a large collection with a short string can delete many rows. The one-write guarantee applies to simple strings without such cleanup, session spills, WATCH bookkeeping or TTL index changes.
 
 SQLite UPSERT changes a row in place on key conflict. An [INSERT OR REPLACE](https://www.sqlite.org/lang_conflict.html) conflict can delete the prior row and reinsert it. We avoid that semantic dependency even where a cursor reports identical units. Use [cursor counters](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/) to measure the actual schema. Deleting one member from an indexed sorted set returned one logical removal and the expected remaining cardinality in the deployed probe. Billed writes also include cardinality maintenance. The Bun fake adapter exposes statement changes only and cannot establish billing.
 
-### Measured storage units per operation
+### Measured storage units per operation before the layout change
 
-Here R/W are observed cursor totals. S counts `setAlarm` calls separately. The [upstream adapter](bench/results/original.json) and [optimized build](bench/results/optimized.json) ran locally under workerd. [Cloudflare](bench/results/deployed.json) reproduced the optimized operation counts below in the same sequence. Initial schema creation and the session ID are included only in the first row.
+All latency and throughput runs below used the previous cf-radish layout. For current cursor costs see the [new comparison](#page-growth-and-schema-tradeoff). Here R/W are observed cursor totals. S counts `setAlarm` calls separately. The [upstream adapter](bench/results/original.json) and [optimized build](bench/results/optimized.json) ran locally under workerd. [Cloudflare](bench/results/deployed.json) reproduced the optimized operation counts below in the same sequence. Initial schema creation and the session ID are included only in the first row.
 
 | Operation | Original R/W/S | Optimized R/W/S |
 | --- | --- | --- |
@@ -58,19 +58,37 @@ A [deployed 257-key burst](bench/results/pilot.json) incurred 514 SQL writes and
 
 ### Page growth and schema tradeoff
 
-[Deployed growth](bench/results/pilot.json) uses the difference in `sql.databaseSize` before and after sorted inserts with 17-byte keys, divided by payload bytes. Empty databases used 61,440 bytes. The [local layout comparison](bench/results/layout.json) uses only the target table and index, so a small difference is expected.
+**For 1 KiB values, the new default saved 67% of physical space with one SQL write per ordinary SET.** On 18 December we deployed both cf-radish layouts to Cloudflare and ran the same [binary WebSocket workload](bench/storage.ts). The ratio below is growth of [sql.databaseSize](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#databasesize) divided by bytes of value data. Each sample started with a fresh object, 61,440 bytes of initial storage and 17-byte keys. The first five used increasing keys. The last permuted the insertion order.
 
-| Value | Keys | Deployed default | Local WITHOUT ROWID | Local rowid |
-| --- | --- | --- | --- | --- |
-| 64 B | 1,024 | 1.69× | 1.69× | 2.00× |
-| 256 B | 1,024 | 1.23× | 1.23× | 1.27× |
-| 1 KiB | 1,024 | 4.57× | 4.57× | 1.36× |
-| 4 KiB | 1,024 | 1.14× | 1.14× | 1.13× |
-| 64 KiB | 64 | 1.01× | 1.01× | 1.01× |
+| Value | Keys | [Previous blob layout](bench/results/storage-blob.json) | [Default integer layout](bench/results/storage-integer.json) |
+| --- | ---: | ---: | ---: |
+| 64 B | 1,024 | 1.69× | 2.06× |
+| 256 B | 1,024 | 1.23× | 1.55× |
+| 1 KiB | 1,024 | 4.57× | 1.52× |
+| 4 KiB | 1,024 | 1.14× | 1.15× |
+| 64 KiB | 64 | 1.01× | 1.01× |
+| 1 KiB, shuffled | 4,096 | 4.58× | 1.51× |
 
-[WITHOUT ROWID](https://www.sqlite.org/withoutrowid.html) uses an index B-tree. With 4,096 usable bytes, [SQLite's file format](https://www.sqlite.org/fileformat2.html#b_tree_pages) puts the index payload threshold near 1,002 bytes, well below a table leaf's 4,061. Crossing it with a short key plus a 1 KiB value can consume an overflow page per record. These results are consistent with that mechanism. The physical cap of 10 GB could then fit roughly 2.18 GB of payload before other overhead.
+For the shuffled 4 MiB payload, growth fell from 19,193,856 to 6,340,608 bytes. All 4,096 values were replaced with different same-size bytes, then read back and checked. Neither layout grew during these replacements. Each recorded 4,096 insert writes, 4,096 overwrite writes, 4,096 GET reads, zero GET writes and zero alarm schedules. Inserts recorded 1 versus 8,193 total reads including first-mutation overhead. Overwrites recorded 4,096 versus 8,192 reads.
 
-The local partial index cost one write for insert, UPSERT overwrite and REPLACE in the default layout. A full deadline index increased all three to two. The rowid table with a partial index cost two for insert, one for UPSERT overwrite and two for REPLACE. All three measured one row read for a hit. For the prototype keep the one-insert layout. Consider a schema selected by dataset distribution at provisioning only after larger randomized tests.
+| Single operation | Blob reads / writes | Integer reads / writes | Alarm schedules in both |
+| --- | ---: | ---: | ---: |
+| GET hit with a deadline outstanding | 1 / 0 | 1 / 0 | 0 |
+| GET miss | 0 / 0 | 1 / 0 | 0 |
+| First SET after PING | 1 / 1 | 3 / 1 | 0 |
+| SET overwrite | 1 / 1 | 2 / 1 | 0 |
+| INCR existing | 2 / 1 | 2 / 1 | 0 |
+| SET PX introducing earliest expiry | 0 / 2 | 2 / 2 | 1 |
+| Replace later expiry | 1 / 2 | 2 / 2 | 0 |
+| Collect one key with another expiry outstanding | 4 / 1 | 5 / 1 | 1 |
+
+**Why the size changed.** [WITHOUT ROWID](https://www.sqlite.org/withoutrowid.html) stores records in an index B-tree. With 4,096 usable bytes, [SQLite's inline payload limits](https://www.sqlite.org/fileformat2.html#b_tree_pages) are 1,002 bytes in an index and 4,061 in a table leaf. A 1 KiB value plus the key and metadata spills into a separate overflow page in the index. Local workerd denied `PRAGMA page_size=8192` with `SQLITE_AUTH`. The [earlier ordinary rowid experiment](bench/results/layout.json) needed a unique key index and charged two writes for fresh SET. The new schema uses the table's integer primary key directly, with no second key index or compression. The partial deadline index remains.
+
+**How keys stay distinct.** FNV-1a over the original bytes selects a range using the high 32 bits of a nonnegative 63-bit row ID. The low 31 bits identify a slot. SQL assembles IDs from two exactly representable integers. The synchronous dispatcher searches the range by primary key, compares full BLOBs and checks beyond deleted slots before reusing a hole. UPSERT checks the key again. A collision can cost additional reads and maliciously selected keys can cause long scans. Keep access restricted and address hash flooding before accepting untrusted input. All writers must use the dispatcher because raw SQL has no unique constraint on the key. SCAN follows primary key order and persists the exact ID as decimal text to avoid JavaScript rounding.
+
+Both [deliberately colliding keys](test/semantics.test.ts) survived replacement, a deletion gap and reuse on Cloudflare. Reading both together cost three rows. A separate 31-second idle check observed a changed object boot ID, a cleared alarm, a successful cursor resume and exact binary data on the surviving key. This checks reconstruction across an observed restart. Physical host failure remains untested.
+
+**Layout choice and capacity.** Existing objects retain their layout without a data rewrite. Set `RADISH_META_LAYOUT=blob` before first use for short values if storage or miss traffic dominates. The default consumed 22% more space at 64 B and 25% more at 256 B. Moving data between layouts requires a verified export into a new database. With the shuffled ratio, a [10 GB paid object](https://developers.cloudflare.com/durable-objects/platform/limits/) would fit roughly 6.6 GB of 1 KiB payload versus 2.2 GB previously. This extrapolates from 4 MiB of payload. Reserve headroom for fragmentation, expiry indexes, different key lengths and other tables. Neither a full 10 GB run nor sustained performance with the new layout has been measured.
 
 The legacy split tables and [R2 engine](src/tier/engine.ts) remain available for research through an explicit tiered Store and bucket in tests. No deployed binding enables them. R2 keys need database isolation, migration, crash recovery and quota validation before reactivation. A legacy namespace requires an export and verified restore into a fresh object. There is no in-place converter.
 

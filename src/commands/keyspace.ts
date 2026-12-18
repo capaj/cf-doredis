@@ -95,7 +95,7 @@ const liveKeys = (ctx: Ctx): Uint8Array[] => {
   const out: Uint8Array[] = [];
   for (const [key] of ctx.sql
     .exec<{ key: SqlValue }>(
-      `SELECT key FROM ${TABLE_META} WHERE expire_at IS NULL OR expire_at > ? ORDER BY key`,
+      `SELECT key FROM ${TABLE_META} WHERE expire_at IS NULL OR expire_at > ?`,
       ctx.now,
     )
     .raw()) {
@@ -166,9 +166,7 @@ const moveKey = (
   ctx.store.drop(to);
   if (!ctx.store.tiered) {
     if (type !== "string") ctx.sql.exec(`UPDATE ${TYPE_TABLE[type]} SET key = ? WHERE key = ?`, to, from);
-    ctx.sql.exec("UPDATE meta SET key = ? WHERE key = ?", to, from);
-    ctx.store.forget(from);
-    ctx.store.forget(to);
+    ctx.store.transferMeta(from, to, false);
     return;
   }
   ctx.sql.exec(`UPDATE ${TYPE_TABLE[type]} SET key = ? WHERE key = ?`, to, from);
@@ -216,8 +214,7 @@ const copy: CommandSpec["handler"] = (ctx, argv) => {
   }
 
   if (!ctx.store.tiered && type === "string") {
-    ctx.sql.exec("INSERT INTO meta (key, type, val, expire_at) SELECT ?, type, val, expire_at FROM meta WHERE key = ?", to, from);
-    ctx.store.forget(to);
+    ctx.store.transferMeta(from, to, true);
     return integer(1);
   }
   const table = TYPE_TABLE[type];

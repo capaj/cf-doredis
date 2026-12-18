@@ -5,13 +5,14 @@ import { Expiry, GC_BATCH } from "./expiry";
 import { handleRest } from "./rest";
 import { Meter } from "./meter";
 import { encodeUtf8 } from "./types";
-import type { SqlStorage } from "./schema";
+import type { MetaLayout, SqlStorage } from "./schema";
 
 export interface Env {
   DATABASE: DurableObjectNamespace;
   RADISH_AUTH_TOKEN?: string;
   RADISH_DATABASE_TOKENS?: string;
   RADISH_METRICS?: string;
+  RADISH_META_LAYOUT?: MetaLayout;
 }
 
 export class RedisDO extends DurableObject<Env> {
@@ -26,7 +27,7 @@ export class RedisDO extends DurableObject<Env> {
     const storage = ctx.storage;
     const raw = storage.sql as unknown as SqlStorage;
     const sql = this.meter?.wrap(raw) ?? raw;
-    this.store = new Store(sql);
+    this.store = new Store(sql, Date.now, false, env.RADISH_META_LAYOUT);
     this.expiry = new Expiry(this.store, storage, this.meter);
     this.executor = new SessionExecutor({
       sql,
@@ -44,6 +45,7 @@ export class RedisDO extends DurableObject<Env> {
     if (path === "/_metrics" && this.meter) {
       return Response.json({
         ...this.meter,
+        layout: this.store.meta.integer ? "integer" : "blob",
         bytes: this.store.databaseBytes(),
         scheduled: await this.ctx.storage.getAlarm(),
       }, {headers: {"cache-control": "no-store"}});

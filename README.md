@@ -57,6 +57,12 @@ Use the deployed HTTPS origin as `url`. Treat the secret file as private and inc
 
 Restrict this prototype to trusted clients and disposable data. Token changes affect new requests and upgrades. Existing sockets can stay authorized. There are no built-in quotas, perimeter abuse controls or tested recovery guarantees. Keep the optional scripting build isolated.
 
+## Choosing a storage layout
+
+New databases use `RADISH_META_LAYOUT=integer` by default. In a [deployed comparison](TECHNICAL.md#page-growth-and-schema-tradeoff), 1 KiB strings used about 67% less SQLite space. A plain SET still wrote one row. For workloads dominated by 64–256 B values, set `RADISH_META_LAYOUT=blob` in Wrangler's `vars` before the first request to keep the smaller footprint at those sizes.
+
+The setting only applies when a database is created. Existing cf-radish databases keep their layout, even after `FLUSHDB`. To switch layouts, restore a verified export into a fresh database. There is no automatic conversion. The [paid 10 GB limit](https://developers.cloudflare.com/durable-objects/platform/limits/) covers the entire SQLite database, including keys, indexes and page overhead.
+
 ## Verify
 
 ```sh
@@ -65,6 +71,7 @@ bun run test
 bun run build:redis
 bun run integration
 bun run diff
+bun bench/storage.ts
 bun run bench
 ```
 

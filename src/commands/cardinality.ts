@@ -13,13 +13,12 @@ interface CardRow {
 }
 
 const storedCardinality = (ctx: Ctx, key: Uint8Array): number | null | undefined =>
-  ctx.sql.exec<CardRow>(`SELECT card FROM ${TABLE_META} WHERE key = ?`, key).toArray()[0]?.card;
+  ctx.store.meta.byKey<CardRow>("SELECT card FROM meta", key).toArray()[0]?.card;
 
 const countOnceAndRemember = (ctx: Ctx, key: Uint8Array, type: AggregateType): void => {
-  ctx.sql.exec(
+  ctx.store.meta.byKey(
     `UPDATE ${TABLE_META}
-        SET card = (SELECT COUNT(*) FROM ${TYPE_TABLE[type]} WHERE key = ?)
-      WHERE key = ? AND card IS NULL`,
+        SET card = (SELECT COUNT(*) FROM ${TYPE_TABLE[type]} WHERE key = ?)`,
     key,
     key,
   );
@@ -39,22 +38,16 @@ export const addToCardinality = (
   type: AggregateType,
   delta: number,
 ): number => {
-  ctx.sql.exec(
-    `INSERT INTO ${TABLE_META} (key, type, expire_at, card) VALUES (?, ?, NULL, ?)
-     ON CONFLICT(key) DO UPDATE SET card = card + excluded.card`,
-    key,
-    type,
-    delta,
-  );
+  ctx.store.addCardinality(key, type, delta);
   return cardinality(ctx, key, type);
 };
 
 export const setCardinality = (ctx: Ctx, key: Uint8Array, total: number): void => {
-  ctx.sql.exec(`UPDATE ${TABLE_META} SET card = ? WHERE key = ?`, total, key);
+  ctx.store.meta.byKey("UPDATE meta SET card = ?", key, total);
 };
 
 export const forgetCardinality = (ctx: Ctx, key: Uint8Array): void => {
-  ctx.sql.exec(`UPDATE ${TABLE_META} SET card = NULL WHERE key = ?`, key);
+  ctx.store.meta.byKey("UPDATE meta SET card = NULL", key);
 };
 
 export const dropKeyWhenEmpty = (ctx: Ctx, key: Uint8Array, remaining: number): void => {

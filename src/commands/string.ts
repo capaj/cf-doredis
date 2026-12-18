@@ -124,7 +124,8 @@ const setDiscardingTtl = (ctx: Ctx, key: Uint8Array, value: Uint8Array): void =>
 
 const editInPlace = (ctx: Ctx, key: Uint8Array, value: Uint8Array): void => {
   rejectOversizedValue(value.length);
-  ctx.sql.exec(`UPDATE ${ctx.store.tiered ? TABLE_STRING : TABLE_META} SET val = ? WHERE key = ?`, value, key);
+  if (ctx.store.tiered) ctx.sql.exec(`UPDATE ${TABLE_STRING} SET val = ? WHERE key = ?`, value, key);
+  else ctx.store.meta.byKey("UPDATE meta SET val = ?", key, value);
 };
 
 const mutate = (ctx: Ctx, key: Uint8Array, exists: boolean, value: Uint8Array): void => {

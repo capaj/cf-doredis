@@ -1073,6 +1073,22 @@ describe("cold index priming", () => {
 });
 
 describe("atomic changes and watches", () => {
+  test("a failed MSET cannot reserve a collision slot or damage its neighbor", async () => {
+    const world = new Fixture();
+    const peer = world.connect();
+    const a = "user:162383", b = "user:379598";
+    await world.send(peer, req("SET", a, "old"));
+    world.sql.interrupt(/INSERT INTO meta/, 1);
+    expect(await quietly(() => world.send(peer, req("MSET", b, "lost", a, "new"))))
+      .toBe("-ERR internal error\r\n");
+    world.sql.recover();
+    expect(await world.send(peer, req("GET", b), req("GET", a))).toBe("$-1\r\n$3\r\nold\r\n");
+    await world.send(peer, req("SET", b, "ok"));
+    world.hibernate();
+    expect(await world.send(peer, req("GET", a), req("GET", b), req("DBSIZE")))
+      .toBe("$3\r\nold\r\n$2\r\nok\r\n:2\r\n");
+  });
+
   test("a failed standalone MSET rolls back its prefix", async () => {
     const world = new Fixture();
     const peer = world.connect();
