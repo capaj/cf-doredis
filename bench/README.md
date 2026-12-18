@@ -8,6 +8,8 @@ For **cf-radish versus Upstash from deployed Cloudflare Workers**, see the [six-
 
 The [same-app benchmark](embedded/README.md) compares two deployed Workers calling one shared cf-radish object. It isolates the effect of packaging, public REST, direct bindings and moving dependent reads into a single method.
 
+The [D1 read replication benchmark](d1/README.md) compares the local cf-radish binding with D1 sessions from Ashburn and Frankfurt. [Timing tables](d1/results.md) include the database region, colo and primary or replica status reported for each group of queries.
+
 ## Local reference and probes
 
 ```sh

@@ -13,6 +13,7 @@ Forked from [Dhravya/radish](https://github.com/Dhravya/radish/tree/98768e8124ca
 | [Benchmarks](bench/README.md) | Reproduction instructions and raw measurements |
 | [Workers head-to-head](bench/worker/README.md) | Deployed cf-radish and Upstash latency, placement and transport comparisons |
 | [Embedded cf-radish vs Upstash](bench/duel/README.md) | Ashburn and Frankfurt with a shared object and with an object in each Worker location |
+| [Embedded cf-radish vs replicated D1](bench/d1/README.md) | Two Worker locations, two primary placements, verified replica and primary routes |
 | [Lua experiment](lua/README.md) | Optional Lua 5.1 Wasm worker, limits, rebuild and tests |
 | [Progress journal](PROGRESS.md) | Decisions, verification and outstanding work |
 
