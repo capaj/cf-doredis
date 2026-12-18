@@ -1,4 +1,4 @@
-import { Redis as Rest } from "@upstash/redis/cloudflare";
+import { direct, rest } from "./clients";
 import { Redis as Socket } from "../../sdk";
 import { fixtures, operations, routes, type Operation, type Route, type Sample, type Times } from "./cases";
 
@@ -12,40 +12,6 @@ type Env = {
   PREFIX: string;
   TARGET: string;
 };
-
-function rest(url: string, token: string) {
-  return new Rest({
-    url, token, retry: false, enableAutoPipelining: false, automaticDeserialization: false,
-    enableTelemetry: false, signal: () => AbortSignal.timeout(5000),
-  });
-}
-
-function direct(namespace: DurableObjectNamespace, db = "default") {
-  let stub: DurableObjectStub | undefined;
-  async function send(commands: unknown[][]) {
-    stub ??= namespace.getByName(db);
-    const batch = commands.length > 1;
-    const response = await stub.fetch("https://db.internal/" + (batch ? "pipeline" : ""), {
-      method: "POST",
-      body: JSON.stringify(batch ? commands : commands[0]),
-    });
-    const data = await response.json() as { result: unknown } | { result: unknown }[];
-    if (!response.ok) throw new Error("Binding error");
-    return (Array.isArray(data) ? data : [data]).map(row => row.result);
-  }
-  return {
-    get: async (key: string) => (await send([["GET", key]]))[0],
-    set: async (key: string, value: string, { ex }: { ex: number }) =>
-      (await send([["SET", key, value, "EX", ex]]))[0],
-    pipeline() {
-      const commands: string[][] = [];
-      return {
-        get(key: string) { commands.push(["GET", key]); },
-        exec() { return send(commands); },
-      };
-    },
-  };
-}
 
 const empty = (): Times => ({ first: null, get: null, get4k: null, pipeline: null, pipeline4k: null, setEx: null });
 

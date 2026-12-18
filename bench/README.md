@@ -46,6 +46,10 @@ Each target has 360 hot-key cases covering 64, 256, 1,024, 4,096 and 65,536 byte
 - Each CSV row reports workload shape, logical group `size`, total `n`, erroneous commands, successful commands/s, nearest-rank p50/p95/p99 in milliseconds per call or group, elapsed ms, process CPU ms, RSS bytes, SQL reads and writes, schedules, deliveries, inbound frames and handler clock milliseconds. Divide event totals by `n` for per-command counts. Empty fields mean unavailable. Group latency includes queueing and response decoding. Never divide it by batch size to infer the latency a caller saw.
 - Linux process CPU comes from `/proc` and is quantized to kernel ticks. RSS is sampled at case end. Wrangler samples sum the workerd subprocesses, including local proxy/runtime overhead. These values cannot be compared to the Workers isolate limit. `handlerMs` can remain zero while work is executing. Summary JSON includes time to the initial PING with connection and process totals. The suite does not model open-loop arrivals, loss of a region or capacity under saturation.
 
+## Embedded cf-radish vs Upstash
+
+The [two-region test](duel/README.md) runs the application and cf-radish in one deployment. Both Worker locations use the same named object and the same Upstash database. Regenerate the [paired latency tables](duel/results.md) with `bun bench/duel/summary.ts --write`.
+
 ## Comparing cf-radish storage layouts
 
 Run `bun bench/storage.ts` to test both layouts on local workerd. Results go to `.bench/storage-{blob,integer}.json`. The [driver](storage.ts) uses the SDK against the authenticated Worker. It measures the change in `sql.databaseSize` after inserts, the cursor totals for each phase, and the original command and expiry probes. It checks every returned byte. A failed write budget, alarm on a plain operation, unexpected layout or interrupted measurement fails the run.

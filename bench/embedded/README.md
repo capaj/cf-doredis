@@ -1,5 +1,7 @@
 # Does deploying cf-radish inside an app help?
 
+For a direct comparison with Upstash using the current storage layout, see the [two-region benchmark](../duel/README.md).
+
 **Use a native binding to skip the public API. Put dependent lookups inside one Durable Object method when they belong to the same database.** Packaging the database class with the app by itself made no measurable difference to the median direct GET.
 
 ## Deployed measurements
