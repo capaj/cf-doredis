@@ -1,6 +1,6 @@
-import { MAX_ROW_PAYLOAD_BYTES, TABLE_META, TABLE_STRING, TYPE_TABLE, type SqlValue } from "../schema";
+import { MAX_ROW_PAYLOAD_BYTES } from "../schema";
 import { asBytes } from "../store";
-import { MAX_RESPONSE_BYTES } from "../resp";
+import { MAX_RESPONSE_BYTES } from "../../sdk/limits";
 import { MAX_DEADLINE_MS } from "../expiry";
 import {
   DECR_OVERFLOW,
@@ -18,7 +18,6 @@ import {
 } from "../errors";
 import {
   type Command,
-  type KeyType,
   type Reply,
   NULL,
   OK,
@@ -61,38 +60,20 @@ export const checkStringSize = (key: Uint8Array, length: number): void => {
   if (key.length + length > MAX_ROW_PAYLOAD_BYTES) fail(error("ERR key and value exceed SQLite row limit"));
 };
 
-interface LiveStringRow {
-  readonly type: string;
-  readonly expire_at: number | null;
-  readonly val: SqlValue;
-}
-
-const liveRow = (ctx: Ctx, key: Uint8Array): LiveStringRow | null =>
-  ctx.store.liveRow<{ val: SqlValue }>(
-    key,
-    ctx.store.tiered ? `(SELECT val FROM ${TABLE_STRING} WHERE ${TABLE_STRING}.key = ${TABLE_META}.key) AS val` : "val",
-  ) ?? null;
-
 const readString = (ctx: Ctx, key: Uint8Array): Uint8Array | null => {
-  const row = liveRow(ctx, key);
-  if (row === null) return null;
+  const row = ctx.store.liveString(key);
+  if (!row) return null;
   if (row.type !== "string") fail(WRONGTYPE);
   return row.val === null ? null : asBytes(row.val);
 };
 
 const readStringOrNilOnWrongType = (ctx: Ctx, key: Uint8Array): Uint8Array | null => {
-  const row = liveRow(ctx, key);
-  if (row === null || row.type !== "string" || row.val === null) return null;
+  const row = ctx.store.liveString(key);
+  if (!row || row.type !== "string" || row.val === null) return null;
   return asBytes(row.val);
 };
 
 type TtlDisposition = "keep" | "discard";
-
-const dropRowsOfOtherTypes = (ctx: Ctx, key: Uint8Array, previous: KeyType): void => {
-  if (previous !== "none" && previous !== "string") {
-    ctx.sql.exec(`DELETE FROM ${TYPE_TABLE[previous]} WHERE key = ?`, key);
-  }
-};
 
 const becomeString = (
   ctx: Ctx,
@@ -107,15 +88,7 @@ const becomeString = (
     ctx.store.drop(key);
     return;
   }
-  if (!ctx.store.tiered) {
-    ctx.store.putString(key, value, ttl === "keep" ? ctx.store.deadlineOf(key) : deadline, previous);
-    return;
-  }
-  ctx.sql.exec(`INSERT INTO ${TABLE_STRING} (key, val) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET val = excluded.val`, key, value);
-  dropRowsOfOtherTypes(ctx, key, previous);
-  ctx.store.track(key, "string");
-  if (deadline !== null) ctx.store.expireAt(key, deadline);
-  else if (ttl === "discard") ctx.store.persist(key);
+  ctx.store.putString(key, value, ttl === "keep" ? ctx.store.deadlineOf(key) : deadline, previous);
 };
 
 const setDiscardingTtl = (ctx: Ctx, key: Uint8Array, value: Uint8Array): void => {
@@ -124,8 +97,7 @@ const setDiscardingTtl = (ctx: Ctx, key: Uint8Array, value: Uint8Array): void =>
 
 const editInPlace = (ctx: Ctx, key: Uint8Array, value: Uint8Array): void => {
   checkStringSize(key, value.length);
-  if (ctx.store.tiered) ctx.sql.exec(`UPDATE ${TABLE_STRING} SET val = ? WHERE key = ?`, value, key);
-  else ctx.store.meta.byKey("UPDATE meta SET val = ?", key, value);
+  ctx.store.updateString(key, value);
 };
 
 const mutate = (ctx: Ctx, key: Uint8Array, exists: boolean, value: Uint8Array): void => {
@@ -447,7 +419,7 @@ const rateLimit: CommandSpec["handler"] = (ctx, argv) => {
   const limit = positiveInt(argv[2]!);
   const windowMs = positiveInt(argv[3]!, Number(MAX_DEADLINE_MS) - ctx.now);
   const cost = argv[4] ? positiveInt(argv[4], limit) : 1;
-  const row = liveRow(ctx, key);
+  const row = ctx.store.liveString(key);
   if (row && row.type !== "string") return WRONGTYPE;
   if (row && row.expire_at === null) return error("ERR rate limit counter requires a TTL");
   const used = row ? Number(argI64(asBytes(row.val))) : 0;

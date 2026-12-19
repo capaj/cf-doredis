@@ -1,17 +1,18 @@
 import { MAX_RESPONSE_BYTES, ProtocolError, RequestDecoder, encodeReply, sizeOf } from "./resp";
-import { CacheFills } from "./cache";
+import { Executor, EXECABORT, FLUSH_COMMANDS, type ExecutorHost } from "../src/executor";
+import { commandBytes, MAX_QUEUED_BYTES, MAX_QUEUED_COMMANDS } from "../sdk/limits";
 import {
-  dispatch,
   internalErrorFor,
   keysOf,
-  lookup,
-  registry,
   satisfiesArity,
-} from "./commands";
-import type { ConnState } from "./commands/spec";
-import { MAX_ROW_PAYLOAD_BYTES, TABLE_INTERNAL_COUNTERS, TABLE_META, TIER_COLD, type SqlStorage } from "./schema";
-import { asBytes, byteKey, type Store } from "./store";
-import type { ColdBucket } from "./tier/bucket";
+} from "../src/commands";
+import { registry } from "./server";
+import type { ConnState } from "../src/commands/spec";
+import { MAX_ROW_PAYLOAD_BYTES, TABLE_INTERNAL_COUNTERS, TABLE_META, type SqlStorage } from "../src/schema";
+import { asBytes, byteKey } from "../src/store";
+import { TIER_COLD } from "../src/tier/schema";
+import { TieredStore } from "../src/tier/store";
+import type { ColdBucket } from "../src/tier/bucket";
 import {
   DEFAULT_TIER_POLICY,
   assertFaultedIn,
@@ -22,8 +23,8 @@ import {
   type TierDeps,
   type TierPass,
   type TierPolicy,
-} from "./tier/engine";
-import { describeBytes, PROTO_MAX_BULK_LEN, STRING_TOO_LONG, unknownCommand, wrongArity } from "./errors";
+} from "../src/tier/engine";
+import { describeBytes, PROTO_MAX_BULK_LEN, STRING_TOO_LONG, unknownCommand, wrongArity } from "../src/errors";
 import {
   type Command,
   type Reply,
@@ -38,10 +39,8 @@ import {
   integer,
   push,
   simple,
-} from "./types";
+} from "../src/types";
 
-export const MAX_QUEUED_COMMANDS = 1024;
-export const MAX_QUEUED_BYTES = 512 * 1024;
 export const MAX_PENDING_INPUT_BYTES = MAX_ROW_PAYLOAD_BYTES;
 export const MAX_SUBSCRIPTIONS = 1024;
 export const MAX_SUBSCRIPTION_BYTES = 64 * 1024;
@@ -86,7 +85,6 @@ type Bytes = Uint8Array<ArrayBufferLike>;
 const NO_BYTES: Bytes = new Uint8Array(0);
 
 const EMPTY_COMMAND = error("ERR empty command");
-const EXECABORT = error("EXECABORT Transaction discarded because of previous errors.");
 const NESTED_MULTI = error("ERR MULTI calls can not be nested");
 const DISCARD_WITHOUT_MULTI = error("ERR DISCARD without MULTI");
 const EXEC_WITHOUT_MULTI = error("ERR EXEC without MULTI");
@@ -300,12 +298,6 @@ const WATCHING = 8;
 
 const ignoreSettled = (): void => undefined;
 
-const commandBytes = (argv: Command): number => {
-  let total = 8;
-  for (const arg of argv) total += arg.length + 8;
-  return total;
-};
-
 export class Session {
   readonly decoder = new RequestDecoder();
   readonly conn: ConnState;
@@ -458,14 +450,11 @@ export interface Peer {
   deserializeAttachment(): unknown;
 }
 
-export interface Host {
-  readonly sql: SqlStorage;
-  readonly store: Store;
+export interface Host extends ExecutorHost {
   readonly bucket: ColdBucket | null;
   readonly coldIndexLimit?: number;
   peers(): Iterable<Peer>;
   beforeReply?(): void | Promise<void>;
-  atomically<T>(run: () => T): T;
 }
 
 interface ConnectionSpec {
@@ -507,7 +496,6 @@ const ALLOWED_WHILE_SUBSCRIBED: ReadonlySet<string> = new Set([
   "reset",
 ]);
 
-const FLUSH_COMMANDS: ReadonlySet<string> = new Set(["flushall", "flushdb"]);
 
 const subscriptionAck = (name: string, target: Uint8Array | null, count: number): Reply =>
   push([bulk(name), target === null ? NULL : bulk(target), integer(count)]);
@@ -531,8 +519,7 @@ const readAttachment = (raw: unknown): Attachment | null => {
   return { v: ATTACHMENT_FORMAT, i: candidate.i, s: snapshot ?? null };
 };
 
-export class SessionExecutor {
-  readonly fills = new CacheFills();
+export class SessionExecutor extends Executor {
   readonly #host: Host;
   readonly #sessions = new WeakMap<Peer, Session>();
   readonly #closed = new WeakSet<Peer>();
@@ -542,10 +529,12 @@ export class SessionExecutor {
   #publicationBudget = MAX_RESPONSE_BYTES;
 
   constructor(host: Host) {
+    super(host, registry);
+    this.onMutation = (name, argv) => this.#touchWatchers(name, argv);
     this.#host = host;
     applySessionSchema(host.sql);
     this.#tier =
-      host.bucket === null
+      host.bucket === null || !(host.store instanceof TieredStore)
         ? null
         : {
             store: host.store,
@@ -573,7 +562,7 @@ export class SessionExecutor {
     try {
       return await relievePressure(tier, policy);
     } catch (cause) {
-      console.error("radish: eviction pass failed", cause);
+      console.error("cf-doredis: eviction pass failed", cause);
       return null;
     }
   }
@@ -601,10 +590,10 @@ export class SessionExecutor {
     if (head === undefined) return [];
     if (session.inMulti && decodeUtf8(head).toLowerCase() === "exec") {
       const keys: Uint8Array[] = [];
-      for (const queued of session.queue ?? []) for (const key of keysOf(queued)) keys.push(key);
+      for (const queued of session.queue ?? []) for (const key of keysOf(queued, registry)) keys.push(key);
       return keys;
     }
-    return keysOf(argv);
+    return keysOf(argv, registry);
   }
 
   open(peer: Peer): Session {
@@ -642,7 +631,7 @@ export class SessionExecutor {
     });
   }
 
-  request(commands: readonly Command[], now: number, transactional: boolean): Reply {
+  override request(commands: readonly Command[], now: number, transactional: boolean): Reply {
     if (this.#tier !== null) return error("ERR REST requires local storage");
     for (const argv of commands) {
       if (!argv[0]) return EMPTY_COMMAND;
@@ -773,7 +762,7 @@ export class SessionExecutor {
     const spelling = decodeUtf8(head);
     const name = spelling.toLowerCase();
     const spec = CONNECTION_COMMANDS.get(name);
-    const known = spec !== undefined || lookup(name) !== undefined;
+    const known = spec !== undefined || registry.has(name);
 
     if (
       known &&
@@ -913,7 +902,7 @@ export class SessionExecutor {
     this.#publications = publications;
     this.#publicationBudget = MAX_RESPONSE_BYTES;
     try {
-      this.#atomically(() => {
+      this.atomically(() => {
         replies.length = 0;
         let remaining = MAX_RESPONSE_BYTES;
         for (const argv of queued) {
@@ -957,78 +946,18 @@ export class SessionExecutor {
     const spec = registry.get(name);
     if (spec?.write === true && this.#tierEngaged()) {
       if (insideTransaction) {
-        assertFaultedIn(this.#tier as TierDeps, keysOf(argv));
+        assertFaultedIn(this.#tier as TierDeps, keysOf(argv, registry));
       } else {
         try {
-          assertFaultedIn(this.#tier as TierDeps, keysOf(argv));
+          assertFaultedIn(this.#tier as TierDeps, keysOf(argv, registry));
         } catch (cause) {
           return internalErrorFor(cause);
         }
       }
     }
-    const ctx = {
-      store: this.#host.store,
-      fills: this.fills,
-      sql: this.#host.sql,
-      now,
-      conn: session.conn,
-      commands: registry,
-      onWrite: (name: string, args: Command, reply: Reply) => this.#onWrite(name, args, reply),
-    };
-    const run = () => {
-      const reply = dispatch(ctx, argv);
-      if (spec?.write) this.#onWrite(name, argv, reply);
-      if (session.conn.closeAfterReply) session.closing = true;
-      return reply;
-    };
-    if (insideTransaction) return run();
-    try {
-      const readOnly = !this.#tier && (name === "get" || name === "mget" || name === "ping");
-      return readOnly ? run() : this.#atomically(run);
-    } catch (cause) {
-      this.#host.store.rollback();
-      return internalErrorFor(cause);
-    }
-  }
-
-  #atomically<T>(run: () => T): T {
-    if (!this.fills.size) return this.#host.atomically(run);
-    let committed = false;
-    try {
-      const result = this.#host.atomically(run);
-      committed = true;
-      return result;
-    } finally {
-      this.fills.finish(committed);
-    }
-  }
-
-  #onWrite(name: string, argv: Command, reply: Reply) {
-    if (reply.kind === "error" || (!this.fills.size && this.#watchersExist === false)) return;
-    const changed = this.#mutated(name, argv, reply);
-    if (this.fills.size && (changed || name === "del" || name === "unlink")) {
-      this.fills.invalidate(FLUSH_COMMANDS.has(name) ? null : keysOf(argv));
-    }
-    if (changed && this.#watchersExist !== false) this.#touchWatchers(name, argv);
-  }
-
-  #mutated(name: string, argv: Command, reply: Reply): boolean {
-    if (name === "ratelimit" || name === "getorset" || name === "cache.fill") {
-      if (name === "cache.fill" && decodeUtf8(argv[2]!).toLowerCase() !== "commit") return false;
-      const flag = reply.kind === "array" && reply.value[0];
-      return !!flag && flag.kind === "integer" && flag.value === 1n;
-    }
-    if (name === "set") {
-      const flags = argv.slice(3).map((arg) => decodeUtf8(arg).toUpperCase());
-      if (flags.includes("GET")) return flags.includes("NX") ? reply.kind === "null" :
-        !flags.includes("XX") || reply.kind !== "null";
-      return reply.kind !== "null";
-    }
-    if (name === "getex" && argv.length === 2) return false;
-    if (reply.kind === "null") return false;
-    if (reply.kind !== "integer" || reply.value !== 0n) return true;
-    return !["del","unlink","persist","expire","expireat","pexpire","pexpireat",
-      "setnx","msetnx","renamenx","copy","sadd","srem","smove","hsetnx","hdel","zrem"].includes(name);
+    const reply = this.execute(session.conn, name, argv, now, insideTransaction);
+    if (session.conn.closeAfterReply) session.closing = true;
+    return reply;
   }
 
   #discard(session: Session): void {
@@ -1184,7 +1113,7 @@ export class SessionExecutor {
       return;
     }
 
-    for (const key of keysOf(argv)) {
+    for (const key of keysOf(argv, registry)) {
       this.#host.sql.exec(
         `INSERT OR IGNORE INTO ${TABLE_CONN_DIRTY} (conn)
          SELECT conn FROM ${TABLE_CONN_WATCH} WHERE key = ?`,

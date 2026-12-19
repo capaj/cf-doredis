@@ -66,10 +66,10 @@ export function summarize(run: Run, region: Region, usName: string, primaryRegio
 
 export async function report() {
   const lines = [
-    "# Replicated D1 and embedded cf-radish",
+    "# Replicated D1 and embedded cf-doredis",
     "",
     "Time inside the calling Worker in milliseconds. Each latency cell gives p50 / p95 / p99 by nearest rank. " +
-      "Δ is median paired D1 time minus cf-radish time. Wins, ties and losses are from D1’s perspective. " +
+      "Δ is median paired D1 time minus cf-doredis time. Wins, ties and losses are from D1’s perspective. " +
       "D1 SQL is the median internal SQL duration in ms. See [method and interpretation](README.md).",
   ];
   for (const prefix of ["", "weur-"]) {
@@ -83,7 +83,7 @@ export async function report() {
       lines.push("", `## ${expected[region]} Worker · ${hint} primary hint`, "",
         `[${run.observations.length} invocations](${file}) from ${run.started} to ${run.finished}. ` +
         `${metrics.length * samples} validated timings per provider, ${samples} pairs per operation.`, "",
-        "| Operation | cf-radish | D1 | Δ | Wins | Ties | Losses | D1 SQL | D1 route |",
+        "| Operation | cf-doredis | D1 | Δ | Wins | Ties | Losses | D1 SQL | D1 route |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
       for (const r of metrics) lines.push(
         `| ${r.label} | ${r.embedded.join(" / ")} | ${r.d1.join(" / ")} | ${r.delta} | ${r.wins} | ${r.ties} | ${r.losses} | ${r.sql} | ${r.routes} |`);

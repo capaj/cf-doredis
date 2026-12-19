@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { Redis } from "../sdk";
+import { Redis } from "../bridge/client";
 import type { MetaLayout } from "../src/schema";
 import { local } from "./local";
 import { delta, metrics, probe, type Endpoint } from "./probe";
@@ -118,9 +118,9 @@ async function run(endpoint: Endpoint, layout: MetaLayout, deployed: boolean) {
 
 const [mode, layout] = Bun.argv.slice(2);
 if (mode === "--bounded") {
-  const { RADISH_URL: url, RADISH_AUTH_TOKEN: token } = Bun.env;
+  const { DOREDIS_URL: url, DOREDIS_AUTH_TOKEN: token } = Bun.env;
   if (!url?.startsWith("https://") || !token || (layout !== "integer" && layout !== "blob")) {
-    throw new Error("Provide RADISH_URL, RADISH_AUTH_TOKEN and --bounded <integer|blob> for a disposable database");
+    throw new Error("Provide DOREDIS_URL, DOREDIS_AUTH_TOKEN and --bounded <integer|blob> for a disposable database");
   }
   await run({ url, token }, layout, true);
 } else if (!mode) {

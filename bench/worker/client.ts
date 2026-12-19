@@ -1,11 +1,11 @@
 import { direct, rest } from "./clients";
-import { Redis as Socket } from "../../sdk";
+import { Redis as Socket } from "../../bridge/client";
 import { fixtures, operations, routes, type Operation, type Route, type Sample, type Times } from "./cases";
 
 type Env = {
   BENCH_TOKEN: string;
-  RADISH_URL: string;
-  RADISH_AUTH_TOKEN: string;
+  DOREDIS_URL: string;
+  DOREDIS_AUTH_TOKEN: string;
   UPSTASH_URL: string;
   UPSTASH_TOKEN: string;
   DATABASE: DurableObjectNamespace;
@@ -19,10 +19,10 @@ async function measure(env: Env, ingress: string, index: number, pair?: Operatio
   const ms = { upstash: empty(), radish: empty(), socket: empty(), binding: empty() };
   const clients = {
     upstash: rest(env.UPSTASH_URL, env.UPSTASH_TOKEN),
-    radish: rest(env.RADISH_URL, env.RADISH_AUTH_TOKEN),
-    socket: new Socket({ url: env.RADISH_URL, token: env.RADISH_AUTH_TOKEN, enableAutoPipelining: false,
+    radish: rest(env.DOREDIS_URL, env.DOREDIS_AUTH_TOKEN),
+    socket: new Socket({ url: env.DOREDIS_URL, token: env.DOREDIS_AUTH_TOKEN, enableAutoPipelining: false,
       automaticDeserialization: false, timeoutMs: 5000 }),
-    binding: direct(env.DATABASE, new URL(env.RADISH_URL).pathname.split("/db/")[1]),
+    binding: direct(env.DATABASE, new URL(env.DOREDIS_URL).pathname.split("/db/")[1]),
   };
   const small = fixtures(env.PREFIX, 256);
   const large = fixtures(env.PREFIX, 4096);
@@ -67,12 +67,12 @@ export default {
     const url = new URL(request.url);
     const regional = url.pathname.startsWith("/regional/");
     const path = regional ? url.pathname.slice("/regional".length) : url.pathname;
-    if (regional) env = { ...env, RADISH_URL: env.RADISH_URL + "/db/local-" + env.TARGET };
+    if (regional) env = { ...env, DOREDIS_URL: env.DOREDIS_URL + "/db/local-" + env.TARGET };
     const ingress = String(request.cf?.colo ?? "unknown");
     const keys = [...fixtures(env.PREFIX, 256), ...fixtures(env.PREFIX, 4096)];
     const upstash = rest(env.UPSTASH_URL, env.UPSTASH_TOKEN);
     if (path === "/seed") {
-      const clients = regional ? [rest(env.RADISH_URL, env.RADISH_AUTH_TOKEN)] : [direct(env.DATABASE), upstash];
+      const clients = regional ? [rest(env.DOREDIS_URL, env.DOREDIS_AUTH_TOKEN)] : [direct(env.DATABASE), upstash];
       for (const client of clients) {
         for (const { key, value } of keys) {
           if (await client.set(key, value, { ex: 1800 }) !== "OK") return new Response(null, { status: 502 });
@@ -82,7 +82,7 @@ export default {
     }
     if (path === "/clean") {
       const names = [...keys.map(f => f.key), env.PREFIX + ":write"];
-      const radish = rest(env.RADISH_URL, env.RADISH_AUTH_TOKEN);
+      const radish = rest(env.DOREDIS_URL, env.DOREDIS_AUTH_TOKEN);
       return Response.json({ radish: await radish.del(...names), upstash: regional ? 0 : await upstash.del(...names) });
     }
     const match = /^\/(?:(first|pipeline4k)\/)?(\d{1,3})$/.exec(path);

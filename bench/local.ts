@@ -18,16 +18,16 @@ export async function prepareBaseline() {
 
 export async function local(target: "original" | "optimized" | "lua" | "layout" | "native", port: number, scoped = false, layout?: "integer" | "blob") {
   if (target === "original") await prepareBaseline();
-  const folder = await mkdtemp(join(tmpdir(), "radish-"));
+  const folder = await mkdtemp(join(tmpdir(), "doredis-"));
   const token = crypto.randomUUID();
   const url = "http://127.0.0.1:" + port;
   const config = target === "layout" || target === "native" || target === "original"
-    ? "bench/" + target + ".jsonc" : target === "lua" ? "lua/wrangler.jsonc" : "wrangler.jsonc";
-  const credentials = scoped ? ["--var", "RADISH_DATABASE_TOKENS:" + JSON.stringify({alpha:token,beta:crypto.randomUUID()})]
-    : ["--var", "RADISH_AUTH_TOKEN:" + token];
+    ? "bench/" + target + ".jsonc" : target === "lua" ? "lua/wrangler.jsonc" : "wrangler.bridge.jsonc";
+  const credentials = scoped ? ["--var", "DOREDIS_DATABASE_TOKENS:" + JSON.stringify({alpha:token,beta:crypto.randomUUID()})]
+    : ["--var", "DOREDIS_AUTH_TOKEN:" + token];
   const proc = Bun.spawn(["node", "node_modules/wrangler/bin/wrangler.js", "dev", "--local", "--config", config,
     "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", "0", "--persist-to", folder,
-    ...credentials, "--var", "RADISH_METRICS:1", ...(layout ? ["--var", "RADISH_META_LAYOUT:" + layout] : []),
+    ...credentials, "--var", "DOREDIS_METRICS:1", ...(layout ? ["--var", "DOREDIS_META_LAYOUT:" + layout] : []),
     "--show-interactive-dev-session=false"],
     { stdout:"ignore", stderr:"inherit", env:{...process.env, WRANGLER_HIDE_BANNER:"true", WRANGLER_SEND_METRICS:"false"} });
   async function stop() {

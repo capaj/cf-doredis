@@ -1,10 +1,9 @@
-import { MAX_REQUEST_BYTES } from "../sdk/limits";
-import { formatDouble } from "./dtoa";
+import { MAX_REQUEST_BYTES, MAX_ARGUMENTS, MAX_QUEUED_COMMANDS } from "../sdk/limits";
+import { formatDouble } from "../src/dtoa";
 import { encodeReply } from "./resp";
-import { concatBytes, MAX_QUEUED_COMMANDS, type SessionExecutor } from "./session";
-import { encodeUtf8, type Command, type Reply } from "./types";
+import { concatBytes, type SessionExecutor } from "./session";
+import { encodeUtf8, type Command, type Reply } from "../src/types";
 
-const MAX_ARGUMENTS = 8192;
 const headers = { "cache-control": "no-store" };
 const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
 

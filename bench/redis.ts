@@ -6,7 +6,7 @@ export async function redisServer() {
   const built = ".bench/redis-7.4.11/src/redis-server";
   const executable = Bun.env.REDIS_SERVER ?? (await Bun.file(built).exists() ? built : "redis-server");
   const version = Bun.spawnSync([executable, "--version"]).stdout.toString().trim();
-  const temp = await mkdtemp(join(tmpdir(),"radish-ref-"));
+  const temp = await mkdtemp(join(tmpdir(),"doredis-ref-"));
   const listener = Bun.listen({hostname:"127.0.0.1",port:0,socket:{data(){}}});
   const port = listener.port;
   listener.stop(true);

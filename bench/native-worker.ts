@@ -1,18 +1,18 @@
-import router, { RedisDO } from "../src/worker";
+import router, { RedisDO } from "../bridge/worker";
 import { Redis } from "../sdk";
 export { RedisDO };
 
 type Env = {
   DATABASE: DurableObjectNamespace<RedisDO> & DurableObjectNamespace;
-  RADISH_AUTH_TOKEN: string;
+  DOREDIS_AUTH_TOKEN: string;
 };
 
 export default {
   async fetch(req, env) {
     const { pathname, searchParams } = new URL(req.url);
     if (!pathname.startsWith("/rpc/")) return router.fetch(req, env);
-    if (!env.RADISH_AUTH_TOKEN || req.method !== "POST" ||
-        req.headers.get("authorization") !== "Bearer " + env.RADISH_AUTH_TOKEN) {
+    if (!env.DOREDIS_AUTH_TOKEN || req.method !== "POST" ||
+        req.headers.get("authorization") !== "Bearer " + env.DOREDIS_AUTH_TOKEN) {
       return new Response(null, {status: 403});
     }
     const name = searchParams.get("db")!;

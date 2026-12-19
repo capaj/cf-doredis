@@ -21,6 +21,7 @@ import {
 } from "../src/commands/spec";
 import { stringCommands } from "../src/commands/string";
 import { keyspaceCommands } from "../src/commands/keyspace";
+import { bridgeCommands } from "../bridge/server";
 import { serverCommands } from "../src/commands/server";
 
 const enc = encodeUtf8;
@@ -31,7 +32,7 @@ class Server {
   readonly store = new Store(this.sql, () => this.clock);
   readonly conn: ConnState = { protocol: 2, id: 42, name: null, db: 0, closeAfterReply: false };
   readonly table: ReadonlyMap<string, CommandSpec> = new Map(
-    [...stringCommands, ...keyspaceCommands, ...serverCommands].map((c) => [c.name, c]),
+    [...stringCommands, ...keyspaceCommands, ...serverCommands, ...bridgeCommands].map((c) => [c.name, c]),
   );
 
   run(...args: readonly (string | Uint8Array)[]): Reply {
@@ -787,7 +788,7 @@ describe("server commands", () => {
     const three = s.run("HELLO", "3");
     expect(three.kind).toBe("map");
     const fields = pairs(three);
-    expect(fields.server).toBe("radish");
+    expect(fields.server).toBe("cf-doredis");
     expect(fields.proto).toBe("3");
     expect(fields.mode).toBe("standalone");
     expect(fields.role).toBe("master");
@@ -901,10 +902,10 @@ describe("server commands", () => {
     s.run("SET", "k", "v");
     const all = str(s.run("INFO")) ?? "";
     expect(all).toContain("# Server");
-    expect(all).toContain("radish_version:");
+    expect(all).toContain("doredis_version:");
     expect(all).toContain("# Compatibility");
     expect(all).toContain("redis_compatibility_version:7.4.11");
-    expect(all).not.toContain("redis_version:");
+    expect(all).not.toMatch(/^redis_version:/m);
     expect(all).toContain("db0:keys=1,expires=0,avg_ttl=0");
 
     s.run("PEXPIRE", "k", "60000");
@@ -912,7 +913,7 @@ describe("server commands", () => {
 
     const one = str(s.run("INFO", "replication")) ?? "";
     expect(one).toContain("role:master");
-    expect(one).not.toContain("radish_version");
+    expect(one).not.toContain("doredis_version");
     expect(str(s.run("INFO", "nosuchsection"))).toBe("");
   });
 
@@ -947,7 +948,7 @@ describe("server commands", () => {
 
     expect(status(s.run("CONFIG", "SET", "maxmemory", "0"))).toBe("OK");
     expect(err(s.run("CONFIG", "SET", "maxmemory", "100mb"))).toBe(
-      "ERR CONFIG SET failed - radish runs with 'maxmemory' fixed at '0' and cannot change it",
+      "ERR CONFIG SET failed - cf-doredis runs with 'maxmemory' fixed at '0' and cannot change it",
     );
     expect(err(s.run("CONFIG", "SET", "requirepass", "secret"))).toBe(
       "ERR Unknown option or number of arguments for CONFIG SET - 'requirepass'",
@@ -956,7 +957,7 @@ describe("server commands", () => {
       "ERR CONFIG SET failed - duplicate parameter 'maxmemory'",
     );
     expect(err(s.run("CONFIG", "RESETSTAT"))).toBe(
-      "ERR CONFIG RESETSTAT failed - radish keeps no resettable statistics",
+      "ERR CONFIG RESETSTAT failed - cf-doredis keeps no resettable statistics",
     );
     expect(err(s.run("CONFIG", "REWRITE"))).toBe("ERR The server is running without a config file");
     expect(err(s.run("CONFIG", "NOPE"))).toBe(
@@ -971,7 +972,7 @@ describe("server commands", () => {
 });
 
 describe("arity and key specs", () => {
-  test("core specs match Redis and the cf-radish extension contracts", () => {
+  test("core specs match Redis and the cf-doredis extension contracts", () => {
     const expected: Readonly<Record<string, readonly [number, KeySpec]>> = {
       ratelimit: [-4, ONE_KEY],
       getorset: [-3, ONE_KEY],

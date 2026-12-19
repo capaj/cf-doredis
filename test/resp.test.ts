@@ -1,6 +1,6 @@
 import { test, expect, describe } from "bun:test";
 
-import { ProtocolError, RequestDecoder, encodeReply, type ProtocolVersion } from "../src/resp";
+import { ProtocolError, RequestDecoder, encodeReply, type ProtocolVersion } from "../bridge/resp";
 import { unknownCommand } from "../src/errors";
 import {
   type Command,

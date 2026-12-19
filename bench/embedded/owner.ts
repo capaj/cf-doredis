@@ -1,4 +1,4 @@
-import router, { RedisDO } from "../../src/worker";
+import router, { RedisDO } from "../../bridge/worker";
 import { decodeUtf8, encodeUtf8 } from "../../src/types";
 import app, { type AppEnv } from "./app";
 

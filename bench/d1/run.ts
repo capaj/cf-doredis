@@ -11,7 +11,7 @@ if (!regions.includes(region) || !["ready", "locate", "seed", "probe", "run"].in
 }
 const origin = await Bun.file(".bench/d1/origin").text();
 const { BENCH_TOKEN } = await Bun.file(".bench/d1/secrets.json").json();
-if (!BENCH_TOKEN || !/^https:\/\/cf-radish-d1-[a-z0-9]{8}\.[a-z0-9-]+\.workers\.dev$/.test(origin)) {
+if (!BENCH_TOKEN || !/^https:\/\/cf-doredis-d1-[a-z0-9]{8}\.[a-z0-9-]+\.workers\.dev$/.test(origin)) {
   throw new Error("Expected an isolated workers.dev deployment");
 }
 async function invoke<T extends { region: Region } = Row>(path: string) {

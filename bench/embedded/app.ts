@@ -1,10 +1,10 @@
-import { Redis } from "../../sdk";
+import { Redis } from "../../bridge/client";
 import type { BenchmarkDB } from "./owner";
 
 export type AppEnv = {
   DATABASE: DurableObjectNamespace<BenchmarkDB> & DurableObjectNamespace;
   BENCH_TOKEN: string;
-  RADISH_AUTH_TOKEN: string;
+  DOREDIS_AUTH_TOKEN: string;
   OWNER: string;
 };
 
@@ -24,7 +24,7 @@ async function command(env: AppEnv, args: string[], external = false) {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      ...(external ? { authorization: "Bearer " + env.RADISH_AUTH_TOKEN } : {}),
+      ...(external ? { authorization: "Bearer " + env.DOREDIS_AUTH_TOKEN } : {}),
     },
     body: JSON.stringify(args),
     redirect: "manual",
@@ -71,7 +71,7 @@ export default {
     const colo = String(request.cf?.colo ?? "unknown");
     if (path === "/ready") return Response.json({ colo });
     if (path === "/sdk") {
-      const client = new Redis({ url: env.OWNER, token: env.RADISH_AUTH_TOKEN, transport: "rest" });
+      const client = new Redis({ url: env.OWNER, token: env.DOREDIS_AUTH_TOKEN, transport: "rest" });
       try {
         const row = fixtures[0]!;
         const value = await client.get(row.profile);

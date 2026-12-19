@@ -1,22 +1,32 @@
 {
-  "name": "cf-radish",
-  "version": "0.2.0",
-  "description": "Redis-compatible SQLite Durable Object and TypeScript client",
+  "name": "cf-doredis",
+  "version": "0.3.0",
+  "description": "Embedded Redis commands, rate limits and caching for Cloudflare Workers with SQLite Durable Objects",
   "license": "MIT",
   "private": true,
   "type": "module",
-  "exports": "./sdk/index.ts",
+  "files": ["src", "sdk", "bridge", "shim"],
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./sdk/index.ts",
+    "./bridge": "./bridge/worker.ts",
+    "./bridge/client": "./bridge/client.ts",
+    "./bridge/tcp": "./shim/tcp-shim.ts"
+  },
+  "bin": { "cf-doredis": "./shim/tcp-shim.ts" },
   "scripts": {
-    "dev": "wrangler dev --local --port 1337",
+    "dev": "wrangler dev examples/worker.ts --local --port 1337",
     "deploy": "wrangler deploy",
     "shim": "bun shim/tcp-shim.ts",
     "test": "bun test ./test ./sdk ./lua",
     "typecheck": "tsc --noEmit",
-    "integration": "bun test/sdk-workerd.ts && bun bench/native.ts && bun lua/check.ts",
+    "integration": "bun test/embedded-workerd.ts && bun test/sdk-workerd.ts && bun bench/native.ts && bun lua/check.ts",
     "build:redis": "bun bench/build-redis.ts",
     "diff": "bun bench/differential.ts",
     "bench": "bun bench/run.ts",
-    "baseline": "bun bench/baseline.ts"
+    "baseline": "bun bench/baseline.ts",
+    "dev:bridge": "wrangler dev --local -c wrangler.bridge.jsonc --port 1337",
+    "connect": "bun shim/tcp-shim.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261216.1",

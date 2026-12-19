@@ -1,4 +1,4 @@
-import { Redis } from "../sdk";
+import { Redis } from "../bridge/client";
 import { local } from "./local";
 import { matrix, workloadRequests } from "./workloads";
 
@@ -12,8 +12,8 @@ if (!c || !["local-rest", "upstash", "cloudflare"].includes(target ?? "") || fla
 }
 const rest = target !== "cloudflare";
 const server = target === "local-rest" ? await local("optimized",18429) : null;
-const url = server?.url ?? (rest ? Bun.env.UPSTASH_REDIS_REST_URL : Bun.env.RADISH_URL);
-const token = server?.token ?? (rest ? Bun.env.UPSTASH_REDIS_REST_TOKEN : Bun.env.RADISH_AUTH_TOKEN);
+const url = server?.url ?? (rest ? Bun.env.UPSTASH_REDIS_REST_URL : Bun.env.DOREDIS_URL);
+const token = server?.token ?? (rest ? Bun.env.UPSTASH_REDIS_REST_TOKEN : Bun.env.DOREDIS_AUTH_TOKEN);
 if (!url || !token || (!server && !url.startsWith("https://"))) throw new Error("Missing HTTPS endpoint or token");
 const prefix = "bench-" + crypto.randomUUID() + "-";
 const value = "x".repeat(c.bytes);

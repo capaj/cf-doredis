@@ -1,12 +1,12 @@
-# Replicated D1 and embedded cf-radish
+# Replicated D1 and embedded cf-doredis
 
-Time inside the calling Worker in milliseconds. Each latency cell gives p50 / p95 / p99 by nearest rank. Δ is median paired D1 time minus cf-radish time. Wins, ties and losses are from D1’s perspective. D1 SQL is the median internal SQL duration in ms. See [method and interpretation](README.md).
+Time inside the calling Worker in milliseconds. Each latency cell gives p50 / p95 / p99 by nearest rank. Δ is median paired D1 time minus cf-doredis time. Wins, ties and losses are from D1’s perspective. D1 SQL is the median internal SQL duration in ms. See [method and interpretation](README.md).
 
 ## IAD Worker · ENAM primary hint
 
 [896 invocations](../results/d1-us-east-1.json) from 2026-12-18T08:22:46.512Z to 2026-12-18T08:23:29.000Z. 1152 validated timings per provider, 128 pairs per operation.
 
-| Operation | cf-radish | D1 | Δ | Wins | Ties | Losses | D1 SQL | D1 route |
+| Operation | cf-doredis | D1 | Δ | Wins | Ties | Losses | D1 SQL | D1 route |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | First GET · 256 B | 7 / 20 / 23 | 37 / 54 / 57 | 29 | 0 | 1 | 127 | 0.1987 | ENAM ORD primary × 128 |
 | Second GET · 256 B | 3 / 18 / 21 | 34 / 45 / 53 | 31 | 0 | 0 | 128 | 0.1939 | ENAM ORD primary × 128 |
@@ -22,7 +22,7 @@ Time inside the calling Worker in milliseconds. Each latency cell gives p50 / p9
 
 [1024 invocations](../results/d1-eu-central-1.json) from 2026-12-18T08:24:11.369Z to 2026-12-18T08:24:41.211Z. 1280 validated timings per provider, 128 pairs per operation.
 
-| Operation | cf-radish | D1 | Δ | Wins | Ties | Losses | D1 SQL | D1 route |
+| Operation | cf-doredis | D1 | Δ | Wins | Ties | Losses | D1 SQL | D1 route |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | First GET · 256 B | 6 / 9 / 17 | 17 / 26 / 32 | 11 | 1 | 1 | 126 | 0.1324 | WEUR AMS replica × 128 |
 | Second GET · 256 B | 3 / 4 / 6 | 18 / 31 / 38 | 16 | 0 | 0 | 128 | 0.1333 | WEUR AMS replica × 128 |
@@ -39,7 +39,7 @@ Time inside the calling Worker in milliseconds. Each latency cell gives p50 / p9
 
 [896 invocations](../results/d1-weur-us-east-1.json) from 2026-12-18T08:27:42.397Z to 2026-12-18T08:28:25.170Z. 1152 validated timings per provider, 128 pairs per operation.
 
-| Operation | cf-radish | D1 | Δ | Wins | Ties | Losses | D1 SQL | D1 route |
+| Operation | cf-doredis | D1 | Δ | Wins | Ties | Losses | D1 SQL | D1 route |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | First GET · 256 B | 6 / 16 / 21 | 16 / 27 / 32 | 9 | 7 | 0 | 121 | 0.101 | ENAM EWR replica × 128 |
 | Second GET · 256 B | 3 / 4 / 19 | 17 / 28 / 40 | 14 | 3 | 0 | 125 | 0.0976 | ENAM EWR replica × 128 |
@@ -55,7 +55,7 @@ Time inside the calling Worker in milliseconds. Each latency cell gives p50 / p9
 
 [1024 invocations](../results/d1-weur-eu-central-1.json) from 2026-12-18T08:29:13.008Z to 2026-12-18T08:29:35.673Z. 1280 validated timings per provider, 128 pairs per operation.
 
-| Operation | cf-radish | D1 | Δ | Wins | Ties | Losses | D1 SQL | D1 route |
+| Operation | cf-doredis | D1 | Δ | Wins | Ties | Losses | D1 SQL | D1 route |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | First GET · 256 B | 6 / 24 / 42 | 17 / 25 / 26 | 10 | 17 | 2 | 109 | 0.1453 | WEUR CDG primary × 128 |
 | Second GET · 256 B | 3 / 6 / 24 | 18 / 22 / 26 | 15 | 4 | 0 | 124 | 0.1525 | WEUR CDG primary × 128 |

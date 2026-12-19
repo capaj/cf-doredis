@@ -1,23 +1,29 @@
-import { decodeFrame, RedisError, TransportError } from "./protocol";
+import { argumentsFor, RedisError, TransportError, type Call } from "./protocol";
+import { commandBytes } from "./limits";
+import { Transport, type BindingOptions, type Prepared } from "./transport";
+
+type Result = unknown[] | {error: string};
 
 type Session = {
-  execute(payload: Uint8Array, transaction: boolean): PromiseLike<Uint8Array>;
+  execute(commands: Uint8Array[][], transaction: boolean): PromiseLike<Result>;
 };
 
 export type RedisBinding = {
   openSession(): Session & PromiseLike<Session & Disposable>;
 };
 
-export class RpcChannel {
+export class RpcTransport extends Transport<Uint8Array[]> {
   #target: (Session & Disposable) | undefined;
   #opening: ReturnType<RedisBinding["openSession"]> | undefined;
 
-  constructor(
-    private readonly binding: RedisBinding,
-    private readonly abort: AbortController,
-    private readonly stats: { connections: number; messages: number; commands: number },
-    private readonly timeout: number,
-  ) {}
+  constructor(private readonly binding: RedisBinding, options: BindingOptions) {
+    super(options);
+  }
+
+  protected encode(call: Call) {
+    const payload = argumentsFor(call);
+    return {payload, size: commandBytes(payload)};
+  }
 
   close(message = "Redis RPC session closed", cause?: unknown) {
     if (this.abort.signal.aborted) return;
@@ -44,29 +50,28 @@ export class RpcChannel {
     }
   }
 
-  async send(payload: Uint8Array, count: number, transaction: boolean) {
+  protected async exchange(calls: Prepared<Uint8Array[]>[], transaction: boolean) {
     const signal = this.abort.signal;
     signal.throwIfAborted();
     const session = this.#target ?? this.#opening ?? this.#open();
     let cancel!: () => void;
     const timer = setTimeout(() => this.close("Redis RPC timed out"), this.timeout);
     try {
-      const bytes = await new Promise<Uint8Array>((resolve, reject) => {
+      const result = await new Promise<Result>((resolve, reject) => {
         cancel = () => reject(signal.reason);
         signal.addEventListener("abort", cancel, { once: true });
         this.stats.messages++;
-        this.stats.commands += count;
-        session.execute(payload, transaction).then(resolve, reject);
+        this.stats.commands += calls.length;
+        session.execute(calls.map(call => call.payload), transaction).then(resolve, reject);
       });
-      const replies = decodeFrame(bytes);
-      const result = replies[0];
-      if (replies.length !== 1) throw new Error("Unexpected RPC frame count");
-      if (result instanceof RedisError) {
-        if (result.message.startsWith("ERR response exceeds")) throw new Error(result.message);
-        throw result;
+      if (!Array.isArray(result)) {
+        if (result.error.startsWith("ERR response exceeds")) throw new Error(result.error);
+        throw new RedisError(result.error);
       }
-      if (!Array.isArray(result) || result.length !== count) throw new Error("Unexpected RPC reply count");
-      return result;
+      if (result.length !== calls.length) throw new Error("Unexpected RPC reply count");
+      return result.map(value =>
+        value && typeof value === "object" && "error" in value ? new RedisError(String(value.error)) : value,
+      );
     } catch (cause) {
       if (cause instanceof RedisError) throw cause;
       this.close("Redis RPC failed", cause);

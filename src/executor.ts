@@ -1,0 +1,131 @@
+import { commandBytes, MAX_BULK_BYTES, MAX_QUEUED_BYTES, MAX_QUEUED_COMMANDS, MAX_RESPONSE_BYTES } from "../sdk/limits";
+import { CacheFills } from "./cache";
+import { dispatch, internalErrorFor, keysOf, registry, satisfiesArity } from "./commands";
+import type { ConnState } from "./commands/spec";
+import { STRING_TOO_LONG } from "./errors";
+import { sizeOf } from "./reply";
+import type { SqlStorage } from "./schema";
+import type { Store } from "./store";
+import { array, decodeUtf8, error, type Command, type Reply } from "./types";
+
+export interface ExecutorHost {
+  readonly sql: SqlStorage;
+  readonly store: Store;
+  atomically<T>(run: () => T): T;
+}
+
+export const FLUSH_COMMANDS = new Set(["flushall", "flushdb"]);
+export const EXECABORT = error("EXECABORT Transaction discarded because of previous errors.");
+const CONNECTION_ONLY = new Set([
+  "auth", "hello", "client", "select", "quit", "reset", "watch", "unwatch", "multi", "exec", "discard",
+  "publish", "subscribe", "unsubscribe", "psubscribe", "punsubscribe",
+]);
+
+export class Executor {
+  readonly fills = new CacheFills();
+  protected onMutation?: (name: string, argv: Command) => void;
+
+  constructor(private readonly host: ExecutorHost, private readonly commands = registry) {}
+
+  request(commands: readonly Command[], now: number, transactional: boolean): Reply {
+    let queueBytes = 0;
+    const names: string[] = [];
+    for (const argv of commands) {
+      if (!argv[0]) return error("ERR empty command");
+      if (argv.some(arg => arg.length > MAX_BULK_BYTES)) return STRING_TOO_LONG;
+      const name = decodeUtf8(argv[0]).toLowerCase();
+      if (CONNECTION_ONLY.has(name)) return error("ERR connection commands require the optional bridge");
+      if (transactional) {
+        const spec = this.commands.get(name);
+        queueBytes += commandBytes(argv);
+        if (!spec || name === "cache.fill" || !satisfiesArity(spec.arity, argv.length) ||
+            commands.length > MAX_QUEUED_COMMANDS || queueBytes > MAX_QUEUED_BYTES) return EXECABORT;
+      }
+      names.push(name);
+    }
+    const conn: ConnState = {protocol: 2, id: 0, name: null, db: 0, closeAfterReply: false};
+    const run = () => {
+      let remaining = MAX_RESPONSE_BYTES;
+      const replies: Reply[] = [];
+      for (let i = 0; i < commands.length; i++) {
+        const reply = this.execute(conn, names[i]!, commands[i]!, now, transactional);
+        remaining -= sizeOf(reply, 2);
+        if (remaining < 0) {
+          if (transactional) throw new RangeError("EXEC response exceeds 8 MiB");
+          return error("ERR response exceeds 8 MiB. Commands may have executed");
+        }
+        replies.push(reply);
+      }
+      return array(replies);
+    };
+    return this.host.store.at(now, () => {
+      if (!transactional) return run();
+      try {
+        return this.atomically(run);
+      } catch (cause) {
+        this.host.store.rollback();
+        return internalErrorFor(cause);
+      }
+    });
+  }
+
+  protected execute(conn: ConnState, name: string, argv: Command, now: number, insideTransaction: boolean): Reply {
+    const {store, sql} = this.host;
+    const run = () => {
+      const reply = dispatch({
+        store, sql, now, conn, fills: this.fills, commands: this.commands,
+        onWrite: (name, args, reply) => this.#onWrite(name, args, reply),
+      }, argv);
+      if (this.commands.get(name)?.write) this.#onWrite(name, argv, reply);
+      return reply;
+    };
+    if (insideTransaction) return run();
+    try {
+      const readOnly = !store.tiered && (name === "get" || name === "mget" || name === "ping");
+      return readOnly ? run() : this.atomically(run);
+    } catch (cause) {
+      store.rollback();
+      return internalErrorFor(cause);
+    }
+  }
+
+  protected atomically<T>(run: () => T): T {
+    if (!this.fills.size) return this.host.atomically(run);
+    let committed = false;
+    try {
+      const result = this.host.atomically(run);
+      committed = true;
+      return result;
+    } finally {
+      this.fills.finish(committed);
+    }
+  }
+
+  #onWrite(name: string, argv: Command, reply: Reply) {
+    if (reply.kind === "error" || (!this.fills.size && !this.onMutation)) return;
+    const changed = this.#mutated(name, argv, reply);
+    if (this.fills.size && (changed || name === "del" || name === "unlink")) {
+      this.fills.invalidate(FLUSH_COMMANDS.has(name) ? null : keysOf(argv, this.commands));
+    }
+    if (changed) this.onMutation?.(name, argv);
+  }
+
+  #mutated(name: string, argv: Command, reply: Reply): boolean {
+    if (name === "ratelimit" || name === "getorset" || name === "cache.fill") {
+      if (name === "cache.fill" && decodeUtf8(argv[2]!).toLowerCase() !== "commit") return false;
+      const flag = reply.kind === "array" && reply.value[0];
+      return !!flag && flag.kind === "integer" && flag.value === 1n;
+    }
+    if (name === "set") {
+      const flags = argv.slice(3).map((arg) => decodeUtf8(arg).toUpperCase());
+      if (flags.includes("GET")) return flags.includes("NX") ? reply.kind === "null" :
+        !flags.includes("XX") || reply.kind !== "null";
+      return reply.kind !== "null";
+    }
+    if (name === "getex" && argv.length === 2) return false;
+    if (reply.kind === "null") return false;
+    if (reply.kind !== "integer" || reply.value !== 0n) return true;
+    return !["del","unlink","persist","expire","expireat","pexpire","pexpireat",
+      "setnx","msetnx","renamenx","copy","sadd","srem","smove","hsetnx","hdel","zrem"].includes(name);
+  }
+}

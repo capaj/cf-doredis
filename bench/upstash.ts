@@ -1,10 +1,10 @@
-import { Redis } from "../sdk";
+import { Redis } from "../bridge/client";
 
 const url = Bun.env.UPSTASH_REDIS_REST_URL, token = Bun.env.UPSTASH_REDIS_REST_TOKEN;
 if (!url || !url.startsWith("https://") || !token || !Bun.argv.includes("--bounded")) {
   throw new Error("Provide UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN and --bounded");
 }
-const key = "cf-radish-bench-" + crypto.randomUUID();
+const key = "cf-doredis-bench-" + crypto.randomUUID();
 const value = "x".repeat(256);
 const client = new Redis({url,token,transport:"rest",automaticDeserialization:false});
 const startUtc = new Date();

@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 
-type Env = { DATABASE: DurableObjectNamespace; RADISH_AUTH_TOKEN: string };
+type Env = { DATABASE: DurableObjectNamespace; DOREDIS_AUTH_TOKEN: string };
 
 export class Layout extends DurableObject<Env> {
   override async fetch(req: Request) {
@@ -38,7 +38,7 @@ export class Layout extends DurableObject<Env> {
 export default {
   async fetch(req: Request, env: Env) {
     if (new URL(req.url).pathname === "/health") return new Response("ok");
-    if (req.headers.get("Authorization") !== "Bearer " + env.RADISH_AUTH_TOKEN) return new Response(null,{status:401});
+    if (req.headers.get("Authorization") !== "Bearer " + env.DOREDIS_AUTH_TOKEN) return new Response(null,{status:401});
     return env.DATABASE.get(env.DATABASE.newUniqueId()).fetch(req);
   },
 };

@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
-  "name": "cf-radish-lua",
+  "name": "cf-doredis-lua",
   "main": "worker.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,

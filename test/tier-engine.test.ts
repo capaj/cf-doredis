@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 
 import { FakeSqlStorage } from "./sqlite-adapter";
 import type { SqlBinding, SqlCursor, SqlRow, SqlRowShape, SqlStorage, SqlValue } from "../src/schema";
-import { Store } from "../src/store";
+import { TieredStore } from "../src/tier/store";
 import { encodeUtf8 } from "../src/types";
 import {
   COLD_OBJECT_PREFIX,
@@ -81,7 +81,7 @@ const EVICT_EVERYTHING: TierPolicy = {
 const NOW_MS = 1_700_000_000_000;
 
 let sql: TestSql;
-let store: Store;
+let store: TieredStore;
 let bucket: InMemoryColdBucket;
 let deps: TierDeps;
 
@@ -99,7 +99,7 @@ const atomically = <T>(run: () => T): T => {
 
 beforeEach(() => {
   sql = new TestSql();
-  store = new Store(sql, () => NOW_MS, true);
+  store = new TieredStore(sql, () => NOW_MS);
   bucket = inMemoryColdBucket();
   deps = {
     store,

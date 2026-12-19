@@ -2,8 +2,8 @@ import type { ServerWebSocket } from "bun";
 
 import { FakeSqlStorage } from "./sqlite-adapter";
 import { Store } from "../src/store";
-import { SessionExecutor, type Peer } from "../src/session";
-import { registry } from "../src/commands";
+import { SessionExecutor, type Peer } from "../bridge/session";
+import { registry } from "../bridge/server";
 
 const PORT = Number(process.env["PORT"] ?? 8787);
 
@@ -65,7 +65,7 @@ const server = Bun.serve<SocketData, "/connect" | "/health">({
   port: PORT,
   fetch(request, srv) {
     const url = new URL(request.url);
-    if (url.pathname === "/health") return Response.json({ ok: true, service: "radish-local" });
+    if (url.pathname === "/health") return Response.json({ ok: true, service: "doredis-local" });
     if (url.pathname !== "/connect") return new Response("not found", { status: 404 });
     return srv.upgrade(request, { data: { id: Date.now() } })
       ? undefined
@@ -89,4 +89,4 @@ const server = Bun.serve<SocketData, "/connect" | "/health">({
   },
 });
 
-console.log(`radish-local  ws://localhost:${server.port}/connect  (${registry.size} commands)`);
+console.log(`doredis-local  ws://localhost:${server.port}/connect  (${registry.size} commands)`);

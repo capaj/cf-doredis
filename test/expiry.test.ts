@@ -1,6 +1,7 @@
+import { TieredStore } from "../src/tier/store";
 import { expect, test } from "bun:test";
 import { Expiry, GC_BATCH } from "../src/expiry";
-import { SessionExecutor } from "../src/session";
+import { Executor } from "../src/executor";
 import { Store } from "../src/store";
 import { array, bulk, decodeUtf8, encodeUtf8, integer, type Reply } from "../src/types";
 import { FakeSqlStorage } from "./sqlite-adapter";
@@ -21,8 +22,8 @@ class Alarms {
 async function start(sql = new FakeSqlStorage(), alarms = new Alarms()) {
   const store = new Store(sql);
   const expiry = new Expiry(store, alarms);
-  const executor = new SessionExecutor({
-    store, sql, bucket:null, peers:()=>[], atomically:run=>sql.db.transaction(run)(),
+  const executor = new Executor({
+    store, sql, atomically:run=>sql.db.transaction(run)(),
   });
   await expiry.load();
   async function run(at: number, ...args: string[]) {
@@ -197,7 +198,7 @@ test("a single deadline drains in bounded batches across restarts without pollin
 
 test("refuse a legacy split schema without modifying the existing values", () => {
   const sql = new FakeSqlStorage();
-  new Store(sql,Date.now,true);
+  new TieredStore(sql);
   sql.exec("INSERT INTO str VALUES (x'00', x'ff')");
   expect(()=>new Store(sql)).toThrow("Legacy split tables");
   expect(sql.exec("SELECT hex(val) AS v FROM str").one().v).toBe("FF");

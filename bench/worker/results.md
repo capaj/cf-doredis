@@ -1,12 +1,12 @@
 # Worker measurements
 
-Milliseconds per complete operation as p50 / p95 / p99, nearest rank. Each pipeline reads eight distinct keys. Wins count strictly faster public cf-radish REST calls across matched REST pairs. See the [method and interpretation](README.md), [public pairs](../results/worker-pairs.json) and [multi-call observations](../results/from-worker.json).
+Milliseconds per complete operation as p50 / p95 / p99, nearest rank. Each pipeline reads eight distinct keys. Wins count strictly faster public cf-doredis REST calls across matched REST pairs. See the [method and interpretation](README.md), [public pairs](../results/worker-pairs.json) and [multi-call observations](../results/from-worker.json).
 
 ## One public request per provider per Worker invocation
 
 Returned 1200 invocations with 0 failed route operations and 0 missing invocations.
 
-| Execution | Operation | Upstash REST | cf-radish REST | Pairs | Wins | Ties |
+| Execution | Operation | Upstash REST | cf-doredis REST | Pairs | Wins | Ties |
 | --- | --- | --- | --- | ---: | ---: | ---: |
 | IAD | first | 7 / 40 / 70 | 32 / 61 / 106 | 100 | 1 | 0 |
 | IAD | pipeline4k | 7 / 14 / 62 | 35 / 79 / 86 | 100 | 2 | 0 |
@@ -21,13 +21,13 @@ Returned 1200 invocations with 0 failed route operations and 0 missing invocatio
 | VIE (default) | first | 104 / 109 / 121 | 134 / 150 / 170 | 100 | 1 | 0 |
 | VIE (default) | pipeline4k | 104 / 111 / 205 | 147 / 172 / 182 | 100 | 2 | 0 |
 
-## Six separate cf-radish databases against the same single Upstash endpoint
+## Six separate cf-doredis databases against the same single Upstash endpoint
 
 This [placement experiment](../results/worker-regional.json) changes the topology. Each caller initializes an independent database. There is no replication.
 
 Returned 1200 invocations with 0 failed route operations and 0 missing invocations.
 
-| Execution | Operation | Upstash REST | cf-radish REST | Pairs | Wins | Ties |
+| Execution | Operation | Upstash REST | cf-doredis REST | Pairs | Wins | Ties |
 | --- | --- | --- | --- | ---: | ---: | ---: |
 | IAD | first | 7 / 31 / 68 | 17 / 33 / 80 | 100 | 8 | 1 |
 | IAD | pipeline4k | 8 / 38 / 66 | 18 / 48 / 74 | 100 | 4 | 2 |
@@ -46,7 +46,7 @@ Returned 1200 invocations with 0 failed route operations and 0 missing invocatio
 
 Returned 600 invocations with 0 failed route operations and 0 missing invocations.
 
-| Execution | Operation | Upstash REST | cf-radish REST | cf-radish WS | Direct binding | Pairs | Wins | Ties |
+| Execution | Operation | Upstash REST | cf-doredis REST | cf-doredis WS | Direct binding | Pairs | Wins | Ties |
 | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |
 | IAD | first | 7 / 76 / 108 | 35 / 87 / 119 | 78 / 138 / 187 | 30 / 45 / 61 | 100 | 16 | 0 |
 | IAD | get | 6 / 20 / 32 | 37 / 59 / 76 | 25 / 43 / 47 | 25 / 48 / 61 | 100 | 2 | 0 |
@@ -91,7 +91,7 @@ Only Ashburn and the default placement ran this [transport check](../results/wor
 
 Returned 200 invocations with 0 failed route operations and 0 missing invocations.
 
-| Execution | Operation | Upstash REST | cf-radish REST | cf-radish WS | Direct binding | Pairs | Wins | Ties |
+| Execution | Operation | Upstash REST | cf-doredis REST | cf-doredis WS | Direct binding | Pairs | Wins | Ties |
 | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |
 | IAD | first | 6 / 51 / 64 | 14 / 58 / 96 | 32 / 81 / 99 | 9 / 23 / 29 | 100 | 12 | 0 |
 | IAD | get | 6 / 12 / 17 | 12 / 24 / 29 | 3 / 15 / 19 | 4 / 18 / 28 | 100 | 2 | 3 |

@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { Redis } from "../sdk";
+import { Redis } from "../bridge/client";
 import { local } from "./local";
 import { delta, metrics, type Endpoint } from "./probe";
 
@@ -115,8 +115,8 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
 
 if (Bun.argv.includes("--bounded")) {
   const url = (await Bun.file(".bench/native/origin").text()).trim();
-  if (!/^https:\/\/cf-radish-native-[a-f0-9]{8}\.[a-z0-9-]+\.workers\.dev$/.test(url)) throw Error("Unexpected origin");
-  const {RADISH_AUTH_TOKEN: token} = await Bun.file(".bench/native/secrets.json").json();
+  if (!/^https:\/\/cf-doredis-native-[a-f0-9]{8}\.[a-z0-9-]+\.workers\.dev$/.test(url)) throw Error("Unexpected origin");
+  const {DOREDIS_AUTH_TOKEN: token} = await Bun.file(".bench/native/secrets.json").json();
   const sessionsOnly = Bun.argv.includes("--sessions-only");
   const counts = await check({url, token}, sessionsOnly);
   if (Bun.argv.includes("--record")) {
@@ -125,6 +125,6 @@ if (Bun.argv.includes("--bounded")) {
     await Bun.write("bench/results/" + file + ".json", JSON.stringify(sample, null, 2) + "\n");
   }
 } else {
-  const localWorker = await local("native", Number(Bun.env.RADISH_NATIVE_PORT ?? 19386));
+  const localWorker = await local("native", Number(Bun.env.DOREDIS_NATIVE_PORT ?? 19386));
   try { await check(localWorker, Bun.argv.includes("--sessions-only")) } finally { await localWorker.stop() }
 }

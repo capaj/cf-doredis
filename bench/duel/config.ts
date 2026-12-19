@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { regions } from "./cases";
 
 const name = Bun.argv[2];
-if (!name?.match(/^cf-radish-duel-[a-z0-9]{8}$/)) throw new Error("Provide a fresh cf-radish-duel-xxxxxxxx name");
+if (!name?.match(/^cf-doredis-duel-[a-z0-9]{8}$/)) throw new Error("Provide a fresh cf-doredis-duel-xxxxxxxx name");
 await mkdir(".bench/duel", { recursive: true, mode: 0o700 });
 for (const region of regions) {
   const config = {

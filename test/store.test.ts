@@ -18,18 +18,21 @@ import {
   type SqlValue,
 } from "../src/schema";
 import {
-  ESTIMATED_BYTES_PER_ELEMENT,
   MAX_GLOB_PATTERN_BYTES,
   SCAN_CURSOR_EXPIRED,
   Store,
-  TOUCH_CLOCK_RESOLUTION_MS,
-  TOUCH_SAMPLE_ONE_IN,
   asBytes,
   byteKey,
   globToRegExp,
   matchGlob,
   type ScanPage,
 } from "../src/store";
+import {
+  ESTIMATED_BYTES_PER_ELEMENT,
+  TieredStore,
+  TOUCH_CLOCK_RESOLUTION_MS,
+  TOUCH_SAMPLE_ONE_IN,
+} from "../src/tier/store";
 import { type KeyType, encodeUtf8 } from "../src/types";
 
 const bindTheWayWorkersDoes = (value: SqlBinding): SQLQueryBindings => {
@@ -120,12 +123,12 @@ const WRONGTYPE_MESSAGE = WRONGTYPE.kind === "error" ? WRONGTYPE.value : "";
 
 let clock = 1_700_000_000_000;
 let sql: FakeSqlStorage;
-let store: Store;
+let store: TieredStore;
 
 beforeEach(() => {
   clock = 1_700_000_000_000;
   sql = new FakeSqlStorage();
-  store = new Store(sql, () => clock, true);
+  store = new TieredStore(sql, () => clock);
 });
 
 const countRows = (table: string): number =>
@@ -746,7 +749,7 @@ describe("whole-database operations", () => {
 
   test("a second Store over the same database sees the same data", () => {
     store.track(bytes("shared"), "list");
-    const other = new Store(sql, () => clock, true);
+    const other = new TieredStore(sql, () => clock);
     expect(other.typeOf(bytes("shared"))).toBe("list");
   });
 });
@@ -1121,7 +1124,7 @@ describe("touch sampling", () => {
   test("sampling is a function of the key and the injected clock, so it never flakes", () => {
     const run = (): (number | null)[] => {
       const storage = new FakeSqlStorage();
-      const fresh = new Store(storage, () => clock, true);
+      const fresh = new TieredStore(storage, () => clock);
       const key = bytes("u:deterministic");
       fresh.track(key, "string");
 
@@ -1241,7 +1244,7 @@ describe("eviction candidates", () => {
 
   test("the count a sweep repairs is remembered, so the next sweep is free", () => {
     const counted = new CountingSqlStorage();
-    const sweeping = new Store(counted, () => clock, true);
+    const sweeping = new TieredStore(counted, () => clock);
     const hash = bytes("e:repaired");
     sweeping.track(hash, "hash");
     counted.exec(
@@ -1334,11 +1337,48 @@ describe("database size", () => {
       exec: <T extends SqlRowShape = SqlRow>(query: string, ...bindings: SqlBinding[]) =>
         sql.exec<T>(query, ...bindings),
     };
-    expect(new Store(sizeless, () => clock, true).databaseBytes()).toBe(0);
+    expect(new TieredStore(sizeless, () => clock).databaseBytes()).toBe(0);
   });
 });
 
 describe("schema migration", () => {
+  for (const layout of ["integer", "blob"] as const) {
+    test(`opening an embedded ${layout} store never installs tier tables or triggers`, () => {
+      const storage = new FakeSqlStorage();
+      const db = new Store(storage, () => clock, layout);
+      const key = bytes("kept");
+      db.putString(key, bytes("value"), null, "none");
+      expect(() => new TieredStore(storage)).toThrow("unified database");
+      expect(storage.exec("SELECT name FROM sqlite_master WHERE type = 'trigger' OR name IN ('str', 'meta_evictable')").toArray()).toEqual([]);
+      expect(asBytes(new Store(storage).liveString(key)!.val)).toEqual(bytes("value"));
+    });
+  }
+
+  for (const layout of ["integer", "blob", "tiered"] as const) {
+    test(`copy and rename keep payloads and TTLs in the ${layout} layout`, () => {
+      const storage = new FakeSqlStorage();
+      const db = layout === "tiered" ? new TieredStore(storage, () => clock) : new Store(storage, () => clock, layout);
+      const key = bytes("source"), copied = bytes("copy"), moved = bytes("renamed");
+      db.putString(key, bytes("old"), clock + 30, "none");
+      db.transfer(key, copied, "string", true);
+      db.updateString(copied, bytes("updated"));
+      db.transfer(copied, moved, "string", false);
+      expect(db.typeOf(copied)).toBe("none");
+      expect(asBytes(db.liveString(key)!.val)).toEqual(bytes("old"));
+      expect(asBytes(db.liveString(moved)!.val)).toEqual(bytes("updated"));
+      expect(db.stringLength(moved)).toBe(7);
+      expect(db.ttlMs(moved)).toBe(30);
+      storage.exec("INSERT INTO sett (key, member) VALUES (?, ?)", copied, bytes("member"));
+      db.track(copied, "set");
+      db.expireAt(copied, clock + 40);
+      db.drop(moved);
+      db.transfer(copied, moved, "set", true);
+      expect(db.ttlMs(moved)).toBe(40);
+      expect(db.sweep(clock + 40)).toBe(3);
+      expect(storage.exec("SELECT member FROM sett").toArray()).toEqual([]);
+    });
+  }
+
   const oldDatabase = (columns: string): FakeSqlStorage => {
     const storage = new FakeSqlStorage();
     storage.db.run(
@@ -1354,7 +1394,7 @@ describe("schema migration", () => {
 
   test("a database written before the cold tier keeps its keys and reads as hot", () => {
     const storage = oldDatabase("");
-    const migrated = new Store(storage, () => clock, true);
+    const migrated = new TieredStore(storage, () => clock);
 
     expect(migrated.typeOf(bytes("old"))).toBe("string");
     expect(migrated.tierOf(bytes("old"))).toBe("hot");
@@ -1366,7 +1406,7 @@ describe("schema migration", () => {
 
   test("a column that is already there does not stop the columns behind it", () => {
     const storage = oldDatabase(", card INTEGER");
-    const migrated = new Store(storage, () => clock, true);
+    const migrated = new TieredStore(storage, () => clock);
 
     expect(migrated.tierOf(bytes("old"))).toBe("hot");
     migrated.touch(bytes("old"), clock);
@@ -1382,7 +1422,7 @@ describe("schema migration", () => {
     storeString(bytes("m:key"), bytes("payload"));
     store.markWarm(bytes("m:key"), "v-1");
 
-    const second = new Store(sql, () => clock, true);
+    const second = new TieredStore(sql, () => clock);
     expect(second.tierOf(bytes("m:key"))).toBe("warm");
     expect(second.r2VersionOf(bytes("m:key"))).toBe("v-1");
     expect(countRows(TABLE_STRING)).toBe(1);
@@ -1405,11 +1445,11 @@ class CountingSqlStorage implements SqlStorage {
 
 describe("meta memo", () => {
   let counted: CountingSqlStorage;
-  let memoized: Store;
+  let memoized: TieredStore;
 
   beforeEach(() => {
     counted = new CountingSqlStorage();
-    memoized = new Store(counted, () => clock, true);
+    memoized = new TieredStore(counted, () => clock);
   });
 
   const mark = (): number => counted.statements.length;
@@ -1420,7 +1460,7 @@ describe("meta memo", () => {
     since(from).filter((query) => query.includes("SELECT type, expire_at")).length;
 
   const agreesWithStorage = (key: Uint8Array): void => {
-    const unmemoized = new Store(counted, () => clock, true);
+    const unmemoized = new TieredStore(counted, () => clock);
     expect(memoized.typeOf(key)).toBe(unmemoized.typeOf(key));
     expect(memoized.deadlineOf(key)).toBe(unmemoized.deadlineOf(key));
     expect(memoized.ttlMs(key)).toBe(unmemoized.ttlMs(key));
@@ -1603,11 +1643,11 @@ describe("meta memo", () => {
 
 describe("purging only the tables a key can own", () => {
   let counted: CountingSqlStorage;
-  let purging: Store;
+  let purging: TieredStore;
 
   beforeEach(() => {
     counted = new CountingSqlStorage();
-    purging = new Store(counted, () => clock, true);
+    purging = new TieredStore(counted, () => clock);
   });
 
   const deletesSince = (from: number): string[] =>
@@ -1673,13 +1713,13 @@ describe("purging only the tables a key can own", () => {
 
 describe("liveRow", () => {
   let counted: CountingSqlStorage;
-  let reading: Store;
+  let reading: TieredStore;
 
   const VALUE = `(SELECT val FROM ${TABLE_STRING} WHERE ${TABLE_STRING}.key = ${TABLE_META}.key) AS val`;
 
   beforeEach(() => {
     counted = new CountingSqlStorage();
-    reading = new Store(counted, () => clock, true);
+    reading = new TieredStore(counted, () => clock);
   });
 
   const write = (key: Uint8Array, value: string): void => {

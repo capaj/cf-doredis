@@ -5,7 +5,7 @@ if (!["ready", "seed", "probe", "sdk", "run", "clean"].includes(mode ?? "") || f
   throw new Error("Specify ready, seed, probe, sdk, run or clean and --bounded");
 }
 const { BENCH_TOKEN, OWNER } = await Bun.file(".bench/inside/keys.json").json();
-if (!BENCH_TOKEN || !/^https:\/\/cf-radish-in-[a-z0-9]{10}\.[a-z0-9-]+\.workers\.dev$/.test(OWNER)) {
+if (!BENCH_TOKEN || !/^https:\/\/cf-doredis-in-[a-z0-9]{10}\.[a-z0-9-]+\.workers\.dev$/.test(OWNER)) {
   throw new Error("Expected an isolated workers.dev deployment");
 }
 const urls = { same: OWNER, separate: OWNER.replace(".", "-app.") };

@@ -1,10 +1,11 @@
+#!/usr/bin/env bun
 import type { Socket, TCPSocketListener } from "bun";
 
 const DEFAULT_PORT = 6379;
 const DEFAULT_HOSTNAME = "127.0.0.1";
 const DEFAULT_UPSTREAM = "ws://localhost:1337/connect";
 
-const AUTH_HEADER = "x-radish-auth";
+const AUTH_HEADER = "x-doredis-auth";
 
 type UpstreamSocketFactory = new (url: string, options?: { headers: Record<string, string> }) => WebSocket;
 
@@ -398,15 +399,19 @@ export function startShim(options: ShimOptions = {}): Shim {
   };
 }
 
-const USAGE = `radish tcp-shim — bridge raw Redis TCP to a Durable Object over WebSocket
+const USAGE = `cf-doredis connect — bridge raw Redis TCP to a Durable Object over WebSocket
 
-  bun shim/tcp-shim.ts [options]
+  bun run connect --binding DATABASE --db demo --port 16379
+  bun run connect --upstream ws://127.0.0.1:1337/connect?db=demo
 
 Options
+  --binding <name>  start the local Wrangler bridge for this RedisDO binding
+  --config <path>   local Wrangler configuration
+  --db <name>       database for --binding (default "default")
   --port <n>        TCP port to listen on            (env PORT, default ${DEFAULT_PORT})
   --host <addr>     interface to bind                (env HOST, default ${DEFAULT_HOSTNAME})
   --upstream <url>  WebSocket URL of the Worker      (env UPSTREAM, default ${DEFAULT_UPSTREAM})
-  ${AUTH_HEADER} is sent when RADISH_AUTH_TOKEN is set in the environment.
+  ${AUTH_HEADER} is sent when DOREDIS_AUTH_TOKEN is set in the environment.
   --tls / --no-tls  force wss:// or ws://            (env TLS=1|0, default: from the URL)
   --stats [ms]      periodic live-connection line    (default ${DEFAULT_STATS_INTERVAL_MS}ms)
   --debug           log every frame                  (env DEBUG=1)
@@ -420,7 +425,8 @@ const schemeOverrideFromEnv = (value: string | undefined): UpstreamScheme => {
   return isTruthyEnv(value) ? "force-tls" : "force-plaintext";
 };
 
-const parseArgs = (argv: readonly string[]): ShimOptions => {
+const parseArgs = (argv: readonly string[]) => {
+  let binding: string | undefined, config: string | undefined, db: string | undefined;
   const nonNegativeInteger = (label: string, raw: string): number => {
     const value = Number(raw);
     if (!Number.isInteger(value) || value < 0) {
@@ -445,6 +451,15 @@ const parseArgs = (argv: readonly string[]): ShimOptions => {
       return value;
     };
     switch (flag) {
+      case "--binding":
+        binding = next();
+        break;
+      case "--config":
+        config = next();
+        break;
+      case "--db":
+        db = next();
+        break;
       case "--port":
         port = nonNegativeInteger("--port", next());
         break;
@@ -484,11 +499,16 @@ const parseArgs = (argv: readonly string[]): ShimOptions => {
     }
   }
 
+  if (binding !== undefined && (argv.includes("--upstream") || argv.includes("--host"))) {
+    throw new Error("--binding uses local Wrangler and a loopback listener");
+  }
+  if (binding === undefined && (config || db)) throw new Error("--db and --config require --binding");
   return {
+    binding, config, db,
     port,
-    hostname,
+    hostname: binding === undefined ? hostname : DEFAULT_HOSTNAME,
     upstream: resolveUpstream(rawUpstream, schemeOverride),
-    authToken: env.RADISH_AUTH_TOKEN ?? "",
+    authToken: env.DOREDIS_AUTH_TOKEN ?? env.RADISH_AUTH_TOKEN ?? "",
     debug,
     statsIntervalMs,
   };
@@ -496,9 +516,18 @@ const parseArgs = (argv: readonly string[]): ShimOptions => {
 
 if (import.meta.main) {
   let shim: Shim;
+  let local: Awaited<ReturnType<typeof import("./local").localBridge>> | undefined;
   try {
-    shim = startShim(parseArgs(Bun.argv.slice(2)));
+    const args = Bun.argv.slice(2);
+    if (args[0] === "connect") args.shift();
+    const options = parseArgs(args);
+    if (options.binding !== undefined) {
+      const {localBridge} = await import("./local");
+      local = await localBridge(options.binding, options.db ?? "default", options.config);
+    }
+    shim = startShim({...options, ...local});
   } catch (cause) {
+    await local?.stop();
     console.error(`shim: ${cause instanceof Error ? cause.message : String(cause)}`);
     console.error(USAGE);
     process.exit(2);
@@ -507,7 +536,7 @@ if (import.meta.main) {
   console.log(
     [
       "",
-      "  radish tcp-shim",
+      "  cf-doredis connect",
       `  listening   ${shim.hostname}:${shim.port}`,
       `  upstream    ${shim.upstream}`,
       `  try         redis-cli -p ${shim.port} ping`,
@@ -523,8 +552,9 @@ if (import.meta.main) {
     }
     shuttingDown = true;
     console.error(`shim: ${signal}, draining`);
-    void shim.stop().then(() => process.exit(0));
+    void shim.stop().then(() => local?.stop()).then(() => process.exit(0));
   };
+  void local?.exited.then(() => { if (!shuttingDown) shutdown("Wrangler exited") });
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
 }

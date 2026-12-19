@@ -1,5 +1,5 @@
 {
-  "name": "radish-layout-local-only",
+  "name": "doredis-layout-local-only",
   "main": "layout-worker.ts",
   "compatibility_date": "2026-12-01",
   "durable_objects": { "bindings": [{ "name": "DATABASE", "class_name": "Layout" }] },

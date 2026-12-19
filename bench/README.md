@@ -4,15 +4,21 @@
 
 Run from the root of a Git checkout. Local benchmarks require no cloud credentials. The recorded host ran Linux x86-64 on a Ryzen 9 9900X, Bun 1.4.4, Node 24.2.0, Wrangler 4.175.0 and Miniflare 5.20261210.1. The Worker compatibility date is 2026-12-01. Use the lockfile. Do not mix local loopback latency with deployed latency.
 
-For **cf-radish versus Upstash from deployed Cloudflare Workers**, see the [six-location reproduction guide](worker/README.md) and [paired results](worker/results.md). The other remote drivers in this guide use a Bun client and answer a different question.
+For **cf-doredis versus Upstash from deployed Cloudflare Workers**, see the [six-location reproduction guide](worker/README.md) and [paired results](worker/results.md). The other remote drivers in this guide use a Bun client and answer a different question.
 
-The [same-app benchmark](embedded/README.md) compares two deployed Workers calling one shared cf-radish object. It isolates the effect of packaging, public REST, direct bindings and moving dependent reads into a single method.
+The [same-app benchmark](embedded/README.md) compares two deployed Workers calling one shared cf-doredis object. It isolates the effect of packaging, public REST, direct bindings and moving dependent reads into a single method.
 
-The [D1 read replication benchmark](d1/README.md) compares the local cf-radish binding with D1 sessions from Ashburn and Frankfurt. [Timing tables](d1/results.md) include the database region, colo and primary or replica status reported for each group of queries.
+The [D1 read replication benchmark](d1/README.md) compares the local cf-doredis binding with D1 sessions from Ashburn and Frankfurt. [Timing tables](d1/results.md) include the database region, colo and primary or replica status reported for each group of queries.
+
+## Embedded bundle and RPC
+
+Run `bun bench/binding.ts` from a checkout containing commit `dc77af9`. It extracts only that revision's SDK and engine into a temporary directory. Each version runs the same checked GET loop on an isolated local Wrangler instance. The script prints Bun's minified and gzipped bundle sizes, then median elapsed milliseconds for nine alternating runs after warmup. Timing starts inside the Worker after seeding. Both versions use one RPC session per request. See the [local results](../TECHNICAL.md#embedded-rpc-sessions).
+
+Use `bun test/embedded-workerd.ts` to check the default bundle and exercise the binding and local TCP bridge across restarts. Other historical WebSocket and REST runs use the bridge build. Their deployed results predate the change to structured RPC batches.
 
 ## Native rate-limit and cache probe
 
-Run `bun bench/native.ts` locally. This starts an isolated copy of the [probe Worker](native-worker.ts), drives the production `RedisDO` over binding RPC and checks the same keys through the SDK. It verifies one target per used client, compares SDK batches and commands against object-side counters and checks for unintended socket or REST traffic. The recovery test deliberately throws `test origin failure` in a callback. Wrangler can log this expected exception. The runner asserts the subsequent successful load and exits nonzero on any failed assertion.
+Run `bun bench/native.ts` locally. This starts an isolated copy of the [probe Worker](native-worker.ts), drives the bridge subclass of `RedisDO` over binding RPC and checks the same keys through the SDK. It verifies one target per used client, compares SDK batches and commands against object-side counters and checks for unintended socket or REST traffic. The recovery test deliberately throws `test origin failure` in a callback. Wrangler can log this expected exception. The runner asserts the subsequent successful load and exits nonzero on any failed assertion.
 
 Run `bun bench/native.ts --sessions-only` for a separate, bounded accounting check. Each of 32 Worker invocations sends 16 concurrent increments on its own SDK session with automatic batching off. The driver validates every reply against one increasing counter and checks the opening, batch and command counts. This mode avoids metrics probes, other database calls and TTLs. The [deployed run](results/rpc-sessions.json) records the UTC interval and client counts.
 
@@ -21,13 +27,13 @@ The [deployed measurements](results/native.json) are explained in the [technical
 ```sh
 umask 077
 mkdir -p .bench/native
-export DB="cf-radish-native-$(bun -e 'console.log(crypto.randomUUID().slice(0,8))')"
+export DB="cf-doredis-native-$(bun -e 'console.log(crypto.randomUUID().slice(0,8))')"
 printf 'https://%s.%s.workers.dev' "$DB" "${SUBDOMAIN:?}" > .bench/native/origin
-bun -e 'console.log(JSON.stringify({ RADISH_AUTH_TOKEN: crypto.randomUUID()+crypto.randomUUID() }))' > .bench/native/secrets.json
-bun run wrangler deploy -c bench/native.jsonc --name "$DB" --var RADISH_METRICS:1 --secrets-file .bench/native/secrets.json
+bun -e 'console.log(JSON.stringify({ DOREDIS_AUTH_TOKEN: crypto.randomUUID()+crypto.randomUUID() }))' > .bench/native/secrets.json
+bun run wrangler deploy -c bench/native.jsonc --name "$DB" --var DOREDIS_METRICS:1 --secrets-file .bench/native/secrets.json
 ```
 
-Allow the new route to propagate. Check `/health` returns JSON. Run the isolated check first. Keep other traffic out of the namespace until the next UTC minute so the [analytics query](analytics.ts) can isolate that window. Give Cloudflare time to populate the results. Pass the namespace ID as `RADISH_NAMESPACE_ID`, and the beginning and end UTC timestamps as the two positional arguments. The adaptive counts can be sampled or absent.
+Allow the new route to propagate. Check `/health` returns JSON. Run the isolated check first. Keep other traffic out of the namespace until the next UTC minute so the [analytics query](analytics.ts) can isolate that window. Give Cloudflare time to populate the results. Pass the namespace ID as `DOREDIS_NAMESPACE_ID`, and the beginning and end UTC timestamps as the two positional arguments. The adaptive counts can be sampled or absent.
 
 ```sh
 bun bench/native.ts --bounded --sessions-only --record
@@ -84,11 +90,11 @@ Each target has 360 hot-key cases covering 64, 256, 1,024, 4,096 and 65,536 byte
 - Each CSV row reports workload shape, logical group `size`, total `n`, erroneous commands, successful commands/s, nearest-rank p50/p95/p99 in milliseconds per call or group, elapsed ms, process CPU ms, RSS bytes, SQL reads and writes, schedules, deliveries, inbound frames and handler clock milliseconds. Divide event totals by `n` for per-command counts. Empty fields mean unavailable. Group latency includes queueing and response decoding. Never divide it by batch size to infer the latency a caller saw.
 - Linux process CPU comes from `/proc` and is quantized to kernel ticks. RSS is sampled at case end. Wrangler samples sum the workerd subprocesses, including local proxy/runtime overhead. These values cannot be compared to the Workers isolate limit. `handlerMs` can remain zero while work is executing. Summary JSON includes time to the initial PING with connection and process totals. The suite does not model open-loop arrivals, loss of a region or capacity under saturation.
 
-## Embedded cf-radish vs Upstash
+## Embedded cf-doredis vs Upstash
 
-The [two-region test](duel/README.md) runs the application and cf-radish in one deployment. Compare the [shared object](duel/results.md) with [independent objects in each Worker location](duel/regional.md). Regenerate with `bun bench/duel/summary.ts --write` and `bun bench/duel/summary.ts --write --regional` respectively.
+The [two-region test](duel/README.md) runs the application and cf-doredis in one deployment. Compare the [shared object](duel/results.md) with [independent objects in each Worker location](duel/regional.md). Regenerate with `bun bench/duel/summary.ts --write` and `bun bench/duel/summary.ts --write --regional` respectively.
 
-## Comparing cf-radish storage layouts
+## Comparing cf-doredis storage layouts
 
 Run `bun bench/storage.ts` to test both layouts on local workerd. Results go to `.bench/storage-{blob,integer}.json`. The [driver](storage.ts) uses the SDK against the authenticated Worker. It measures the change in `sql.databaseSize` after inserts, the cursor totals for each phase, and the original command and expiry probes. It checks every returned byte. A failed write budget, alarm on a plain operation, unexpected layout or interrupted measurement fails the run.
 
@@ -97,21 +103,21 @@ Each layout gets six fresh objects, plus a hash collision case and a command pro
 To reproduce the deployed measurements, use the isolated account and token setup below, with a single disposable Worker. Wait for each deployment to propagate before running its driver. Each command with `--bounded` saves one [blob](results/storage-blob.json) or [integer](results/storage-integer.json) result. These are storage tests. Earlier throughput and latency evidence used the blob layout.
 
 ```sh
-bun run wrangler deploy --name your-unique-radish-bench --var RADISH_METRICS:1 --var RADISH_META_LAYOUT:blob --secrets-file .dev.vars
-export RADISH_URL=https://your-unique-radish-bench.your-subdomain.workers.dev
+bun run wrangler deploy -c wrangler.bridge.jsonc --name your-unique-doredis-bench --var DOREDIS_METRICS:1 --var DOREDIS_META_LAYOUT:blob --secrets-file .dev.vars
+export DOREDIS_URL=https://your-unique-doredis-bench.your-subdomain.workers.dev
 bun --env-file=.dev.vars bench/storage.ts --bounded blob
-bun run wrangler deploy --name your-unique-radish-bench --var RADISH_METRICS:1 --var RADISH_META_LAYOUT:integer --secrets-file .dev.vars
+bun run wrangler deploy -c wrangler.bridge.jsonc --name your-unique-doredis-bench --var DOREDIS_METRICS:1 --var DOREDIS_META_LAYOUT:integer --secrets-file .dev.vars
 bun --env-file=.dev.vars bench/storage.ts --bounded integer
-bun run wrangler delete your-unique-radish-bench
+bun run wrangler delete your-unique-doredis-bench
 ```
 
 ## Bounded remote runs
 
-Use an isolated, authenticated Worker on a paid account you control. The following commands provision a new test Worker and may incur charges. Use an unused name and an ignored `.dev.vars` with a fresh `RADISH_AUTH_TOKEN` only. Keep the token away from source control and process arguments. Deploy the main Worker with R2 and observability disabled, metrics enabled and the generated URL in `RADISH_URL`. The recorded runs used core revision `7d8ec184be8010bd1195e0fa910cae86770032fa` and a European client. Reproduce that revision's server separately from the benchmark drivers if comparing exact release behavior.
+Use an isolated, authenticated Worker on a paid account you control. The following commands provision a new test Worker and may incur charges. Use an unused name and an ignored `.dev.vars` with a fresh `DOREDIS_AUTH_TOKEN` only. Keep the token away from source control and process arguments. Deploy the bridge Worker with R2 and observability disabled, metrics enabled and the generated URL in `DOREDIS_URL`. The recorded runs used core revision `7d8ec184be8010bd1195e0fa910cae86770032fa` and a European client. Reproduce that revision's server separately from the benchmark drivers if comparing exact release behavior.
 
 ```sh
-bun run wrangler deploy --name your-unique-radish-bench --var RADISH_METRICS:1 --secrets-file .dev.vars
-export RADISH_URL=https://your-unique-radish-bench.your-subdomain.workers.dev
+bun run wrangler deploy -c wrangler.bridge.jsonc --name your-unique-doredis-bench --var DOREDIS_METRICS:1 --secrets-file .dev.vars
+export DOREDIS_URL=https://your-unique-doredis-bench.your-subdomain.workers.dev
 bun --env-file=.dev.vars bench/remote.ts --bounded
 bun --env-file=.dev.vars bench/pilot.ts --bounded
 bun --env-file=.dev.vars bench/steady.ts --bounded
@@ -142,11 +148,11 @@ Use the corresponding environment variables above. `local-rest` launches a dispo
 
 ### Analytics and cleanup
 
-Before deletion, record the test namespace ID from Cloudflare. Query only that namespace using `CLOUDFLARE_ACCOUNT_ID` and `RADISH_NAMESPACE_ID` with a read-capable `CLOUDFLARE_API_TOKEN` or a Wrangler login. The [analytics helper](analytics.ts) accepts inclusive start and exclusive end timestamps and omits credentials and identifiers from output.
+Before deletion, record the test namespace ID from Cloudflare. Query only that namespace using `CLOUDFLARE_ACCOUNT_ID` and `DOREDIS_NAMESPACE_ID` with a read-capable `CLOUDFLARE_API_TOKEN` or a Wrangler login. The [analytics helper](analytics.ts) accepts inclusive start and exclusive end timestamps and omits credentials and identifiers from output.
 
 ```sh
 bun bench/analytics.ts 2026-12-17T14:15:00Z 2026-12-17T14:17:00Z
-bun run wrangler delete your-unique-radish-bench
+bun run wrangler delete your-unique-doredis-bench
 ```
 
 Use your own UTC interval and delete **only** the disposable Worker created for these tests. Analytics ingestion can lag. Wait until sockets close and periodic data appears. The adaptive dataset is sampled. The stored snapshots give exact query windows. See [Cloudflare's analytics guide](https://developers.cloudflare.com/durable-objects/observability/metrics-and-analytics/). The original test Worker and namespace were removed.

@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { Redis as Upstash } from "@upstash/redis";
-import { Redis, RedisError, TransportError, type RedisConfig } from "../sdk";
-import { decodeFrame } from "../sdk/protocol";
-import { handleRest } from "../src/rest";
-import { SessionExecutor, type Peer } from "../src/session";
+import { Redis, RedisError, TransportError, type RedisConfig } from "../bridge/client";
+import { decodeFrame } from "../bridge/protocol";
+import { handleRest } from "../bridge/rest";
+import { SessionExecutor, type Peer } from "../bridge/session";
 import { Store } from "../src/store";
 import { FakeSqlStorage } from "./sqlite-adapter";
 

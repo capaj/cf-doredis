@@ -1,10 +1,10 @@
 import { strict as assert } from "node:assert";
-import { Redis } from "../sdk";
+import { Redis } from "../bridge/client";
 import { delta, metrics, probe, wire } from "./probe";
 
-const url = Bun.env.RADISH_URL, token = Bun.env.RADISH_AUTH_TOKEN;
+const url = Bun.env.DOREDIS_URL, token = Bun.env.DOREDIS_AUTH_TOKEN;
 if (!url || !url.startsWith("https://") || !token || !Bun.argv.includes("--bounded")) {
-  throw new Error("Provide RADISH_URL, RADISH_AUTH_TOKEN and --bounded for a disposable instrumented test deployment");
+  throw new Error("Provide DOREDIS_URL, DOREDIS_AUTH_TOKEN and --bounded for a disposable instrumented test deployment");
 }
 const endpoint = {url,token};
 const db = "remote-"+crypto.randomUUID();

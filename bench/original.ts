@@ -4,7 +4,7 @@ import { SessionExecutor } from "../.baseline/src/session";
 import { inMemoryColdBucket } from "../.baseline/src/tier/bucket";
 import { Meter } from "../src/meter";
 
-interface Env { DATABASE: DurableObjectNamespace; RADISH_AUTH_TOKEN: string }
+interface Env { DATABASE: DurableObjectNamespace; DOREDIS_AUTH_TOKEN: string }
 
 export class Original extends DurableObject<Env> {
   meter = new Meter();
@@ -58,7 +58,7 @@ export default {
   fetch(req: Request, env: Env) {
     const url = new URL(req.url);
     if (url.pathname === "/health") return new Response("OK");
-    const token = env.RADISH_AUTH_TOKEN;
+    const token = env.DOREDIS_AUTH_TOKEN;
     if (!token || !(req.headers.get("authorization") === "Bearer " + token ||
         req.headers.get("sec-websocket-protocol")?.split(/, */).includes("auth." + btoa(token).replaceAll("=","").replaceAll("+","-").replaceAll("/","_")))) {
       return new Response(null, {status:401});

@@ -172,7 +172,7 @@ interface R2BucketLike {
 
 const R2_LIST_PAGE = 1000;
 
-const R2_PUT_REFUSED = "radish: R2 refused the put and returned no object";
+const R2_PUT_REFUSED = "cf-doredis: R2 refused the put and returned no object";
 
 export const r2ColdBucket = (bucket: R2BucketLike): ColdBucket => ({
   async put(objectKey, bytes) {

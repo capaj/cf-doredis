@@ -948,7 +948,7 @@ const describePolicies = (table: ReadonlyMap<string, RelaxedPolicy>): string[] =
   [...table].map(([name, policy]) => `    ${name.padEnd(13)} ${policy.why}`);
 
 const printBanner = (config: Config): void => {
-  console.log("Radish differential test");
+  console.log("cf-doredis differential test");
   console.log(`  reference    ${config.ref}`);
   console.log(`  subject      ${config.sut}`);
   console.log(`  seed         ${config.seed}`);

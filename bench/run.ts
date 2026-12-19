@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync } from "node:fs";
-import { Redis } from "../sdk";
+import { Redis } from "../bridge/client";
 import { local, prepareBaseline, upstream } from "./local";
 import { delta, metrics, type Endpoint } from "./probe";
 import { redisServer } from "./redis";

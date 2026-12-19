@@ -47,14 +47,14 @@ if (import.meta.main) {
   const pairTable = (run: { observations: Pair[]; failed: number; missed: unknown[] }) => [
     `Returned ${run.observations.length} invocations with ${run.failed} failed route operations and ${run.missed.length} missing invocations.`,
     "",
-    "| Execution | Operation | Upstash REST | cf-radish REST | Pairs | Wins | Ties |",
+    "| Execution | Operation | Upstash REST | cf-doredis REST | Pairs | Wins | Ties |",
     "| --- | --- | --- | --- | ---: | ---: | ---: |",
     ...results(run.observations, true),
   ];
   const multiTable = (run: { observations: Observation[]; failed: number; missed: unknown[] }) => [
     `Returned ${run.observations.length} invocations with ${run.failed} failed route operations and ${run.missed.length} missing invocations.`,
     "",
-    "| Execution | Operation | Upstash REST | cf-radish REST | cf-radish WS | Direct binding | Pairs | Wins | Ties |",
+    "| Execution | Operation | Upstash REST | cf-doredis REST | cf-doredis WS | Direct binding | Pairs | Wins | Ties |",
     "| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |",
     ...results(run.observations, false),
   ];
@@ -62,14 +62,14 @@ if (import.meta.main) {
     "# Worker measurements",
     "",
     "Milliseconds per complete operation as p50 / p95 / p99, nearest rank. Each pipeline reads eight distinct keys. " +
-      "Wins count strictly faster public cf-radish REST calls across matched REST pairs. " +
+      "Wins count strictly faster public cf-doredis REST calls across matched REST pairs. " +
       "See the [method and interpretation](README.md), [public pairs](../results/worker-pairs.json) and [multi-call observations](../results/from-worker.json).",
     "",
     "## One public request per provider per Worker invocation",
     "",
     ...pairTable(pairs),
     "",
-    "## Six separate cf-radish databases against the same single Upstash endpoint",
+    "## Six separate cf-doredis databases against the same single Upstash endpoint",
     "",
     "This [placement experiment](../results/worker-regional.json) changes the topology. Each caller initializes an independent database. There is no replication.",
     "",

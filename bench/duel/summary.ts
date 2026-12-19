@@ -65,11 +65,11 @@ export function summarize(run: Run, region: Region, regional = false) {
 
 export async function report(regional = false) {
   const lines = [
-    regional ? "# Region-local cf-radish objects and one Upstash endpoint" : "# Embedded cf-radish and Upstash Redis",
+    regional ? "# Region-local cf-doredis objects and one Upstash endpoint" : "# Embedded cf-doredis and Upstash Redis",
     "",
     "Time inside the calling Worker in milliseconds. Each cell gives p50 / p95 / p99 by nearest rank. " +
-      "Δ is the median paired difference in milliseconds, cf-radish minus Upstash. " +
-      "Wins, ties and losses are from cf-radish’s perspective. See the [method](README.md).",
+      "Δ is the median paired difference in milliseconds, cf-doredis minus Upstash. " +
+      "Wins, ties and losses are from cf-doredis’s perspective. See the [method](README.md).",
   ];
   for (const region of regions) {
     const file = `../results/duel-${regional ? "regional-" : ""}${region}.json`;
@@ -81,12 +81,12 @@ export async function report(regional = false) {
         "Each region used independent data. The Upstash endpoint resolved to US East.", ""] : []),
       `[${run.observations.length} invocations](${file}) from ${run.started} to ${run.finished}. ` +
         `${samples} pairs per operation. All ${operations.length * samples} pairs validated.`, "",
-      "| Operation | cf-radish | Upstash | Δ | Wins | Ties | Losses |",
+      "| Operation | cf-doredis | Upstash | Δ | Wins | Ties | Losses |",
       "| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
     for (const r of metrics) lines.push(
       `| ${labels[r.op]} | ${r.embedded.join(" / ")} | ${r.upstash.join(" / ")} | ${r.medianDelta} | ${r.wins} | ${r.ties} | ${r.losses} |`);
-    if (regional) lines.push("", `For both sequential 256 B GETs together, cf-radish took ${sequential.embedded.join(" / ")} ms ` +
-      `and Upstash took ${sequential.upstash.join(" / ")} ms. cf-radish won ${sequential.wins} of ${samples} pairs. ` +
+    if (regional) lines.push("", `For both sequential 256 B GETs together, cf-doredis took ${sequential.embedded.join(" / ")} ms ` +
+      `and Upstash took ${sequential.upstash.join(" / ")} ms. cf-doredis won ${sequential.wins} of ${samples} pairs. ` +
       "Each total sums the two measured durations in the same invocation before computing percentiles.");
   }
   return lines.join("\n") + "\n";

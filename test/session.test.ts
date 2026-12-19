@@ -1,3 +1,4 @@
+import { TieredStore } from "../src/tier/store";
 import { describe, expect, test } from "bun:test";
 
 import { FakeSqlStorage } from "./sqlite-adapter";
@@ -14,7 +15,7 @@ import {
   matchGlobBytes,
   type Host,
   type Peer,
-} from "../src/session";
+} from "../bridge/session";
 
 const ENCODER = new TextEncoder();
 
@@ -153,7 +154,7 @@ class Fixture {
   executor: SessionExecutor;
 
   constructor(tiered = false) {
-    this.store = new Store(this.sql, Date.now, tiered);
+    this.store = tiered ? new TieredStore(this.sql) : new Store(this.sql);
     this.bucket = inMemoryColdBucket();
     this.host = {
       sql: this.sql,

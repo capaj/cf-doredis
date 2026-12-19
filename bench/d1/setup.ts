@@ -11,7 +11,7 @@ if (!account?.match(/^[0-9a-f]{32}$/) || Bun.argv[2] !== "--bounded") {
 await mkdir(dir, { recursive: true, mode: 0o700 });
 const weur = Bun.argv[3] === "--weur";
 const prefix = weur ? "weur-" : "";
-const name = weur ? await Bun.file(dir + "/name").text() : "cf-radish-d1-" + crypto.randomUUID().slice(0, 8);
+const name = weur ? await Bun.file(dir + "/name").text() : "cf-doredis-d1-" + crypto.randomUUID().slice(0, 8);
 const nameFile = dir + "/" + prefix + "name";
 if (await Bun.file(nameFile).exists()) throw new Error("Clean up the previous run first");
 const token = (await $`bun run wrangler auth token --json`.quiet().json()).token;
@@ -29,7 +29,7 @@ async function api<T>(path: string, data?: object): Promise<T> {
 
 type Info = { uuid: string; name: string; read_replication: { mode: string } };
 const { subdomain } = await api<{ subdomain: string }>("/workers/subdomain");
-if (!subdomain || !/^cf-radish-d1-[a-z0-9]{8}$/.test(name) ||
+if (!subdomain || !/^cf-doredis-d1-[a-z0-9]{8}$/.test(name) ||
     (await api<{ id: string }[]>("/workers/scripts")).some(w => w.id === name) !== weur) {
   throw new Error("Check workers.dev and the benchmark script name");
 }

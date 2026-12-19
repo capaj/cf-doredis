@@ -15,6 +15,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "shim", "test", "sdk", "bench", "lua"],
+  "include": ["src", "bridge", "examples", "shim", "test", "sdk", "bench", "lua"],
   "exclude": ["bench/original.ts"]
 }

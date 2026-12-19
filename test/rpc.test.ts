@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
 import { Redis, RedisError, TransportError, type BindingOptions, type RedisBinding } from "../sdk";
-import { decodeFrame, encodeCall, packet } from "../sdk/protocol";
 import { Expiry } from "../src/expiry";
 import { executeBatch } from "../src/rpc";
-import { SessionExecutor } from "../src/session";
+import { Executor } from "../src/executor";
 import { Store } from "../src/store";
 import { encodeUtf8 } from "../src/types";
 import { FakeSqlStorage } from "./sqlite-adapter";
@@ -11,20 +10,20 @@ import { FakeSqlStorage } from "./sqlite-adapter";
 function fixture() {
   const sql = new FakeSqlStorage();
   const store = new Store(sql);
-  const executor = new SessionExecutor({
-    sql, store, peers: () => [], bucket: null, atomically: run => sql.db.transaction(run)(),
+  const executor = new Executor({
+    sql, store, atomically: run => sql.db.transaction(run)(),
   });
   const control = {opens: 0, batches: 0, disposed: 0, alarms: 0, dropReply: false};
   const expiry = new Expiry(store, {
     async getAlarm() { return null },
     async setAlarm() { control.alarms++ },
   });
-  const run = (bytes: Uint8Array, transaction = false) => executeBatch({executor, expiry}, bytes, transaction);
+  const run = (commands: Uint8Array[][], transaction = false) => executeBatch({executor, expiry}, commands, transaction);
   const binding: RedisBinding = {
     openSession() {
       control.opens++;
       const target = {
-        async execute(payload: Uint8Array, transaction: boolean) {
+        async execute(payload: Uint8Array[][], transaction: boolean) {
           control.batches++;
           const result = await run(payload, transaction);
           if (control.dropReply) throw new Error("Lost RPC reply");
@@ -35,10 +34,10 @@ function fixture() {
       return Object.assign(Promise.resolve(target), {execute: target.execute});
     },
   };
-  return {control, run, client: (options?: BindingOptions) => Redis.fromBinding(binding, options)};
+  return {control, sql, run, client: (options?: BindingOptions) => Redis.fromBinding(binding, options)};
 }
 
-const command = (...args: string[]) => encodeCall({args, binary: false}, false);
+const command = (...args: string[]) => args.map(encodeUtf8);
 
 test("binding sessions open lazily and multiplex auto batches, pipelines and MULTI", async () => {
   const {client, control} = fixture();
@@ -95,18 +94,17 @@ test("native commands and overlapping loaders use one target and keep expiration
   expect(control.opens).toBe(1);
 });
 
-test("oversized and truncated RPC batches never execute a valid prefix", async () => {
+test("oversized and malformed RPC batches never execute a valid prefix", async () => {
   const {client, run} = fixture();
   const write = command("INCR", "n");
   for (const payload of [
-    new Uint8Array(), new Uint8Array(8 * 1024 * 1024 + 1),
-    packet([write, encodeUtf8("*1\r\n$4\r\nPI").slice()], false, false),
-    packet([write, encodeUtf8("*1\r\n:2\r\n").slice()], false, false),
-    packet(Array(1025).fill(write), false, false),
-    packet([write, command("MGET", ...Array(8190).fill("a"))], false, false),
+    [], [write, []], [write, [encodeUtf8("PING"), "not bytes"]],
+    [write, command("SUBSCRIBE", "x")], [write, command("WATCH", "x")],
+    [write, [new Uint8Array(8_000_001)]],
+    [write, [new Uint8Array(4_200_000), new Uint8Array(4_200_000)]],
+    Array(1025).fill(write), [write, command("MGET", ...Array(8190).fill("a"))],
   ]) {
-    const [error] = decodeFrame(await run(payload));
-    expect(error).toBeInstanceOf(RedisError);
+    expect(await run(payload as Uint8Array[][])).toHaveProperty("error");
   }
   using db = client();
   expect(await db.get("n")).toBeNull();
@@ -162,16 +160,16 @@ test("closing before the auto batch flushes sends nothing and a closed binding s
 });
 
 test("calls pipeline through the opening promise and match replies even if they arrive out of order", async () => {
-  const first = Promise.withResolvers<Uint8Array>();
+  const first = Promise.withResolvers<unknown[]>();
   let calls = 0, disposed = 0;
-  const execute = () => ++calls === 1 ? first.promise : Promise.resolve(encodeUtf8("*1\r\n:2\r\n"));
+  const execute = () => ++calls === 1 ? first.promise : Promise.resolve([2]);
   const target = {execute, [Symbol.dispose]() { disposed++ }};
   const delayed = Promise.withResolvers<typeof target>();
   const db = Redis.fromBinding({openSession: () => Object.assign(delayed.promise, {execute})},
     {enableAutoPipelining: false});
   const pending = db.incr("n");
   expect(await db.incr("n")).toBe(2);
-  first.resolve(encodeUtf8("*1\r\n:1\r\n"));
+  first.resolve([1]);
   expect(await pending).toBe(1);
   db.close();
   delayed.resolve(target);
@@ -181,7 +179,7 @@ test("calls pipeline through the opening promise and match replies even if they 
 
 test("a timeout rejects all in-flight calls and disposes the session once", async () => {
   let disposed = 0;
-  const execute = () => new Promise<Uint8Array>(() => {});
+  const execute = () => new Promise<unknown[]>(() => {});
   const target = {execute, [Symbol.dispose]() { disposed++ }};
   using db = Redis.fromBinding({openSession: () => Object.assign(Promise.resolve(target), {execute})},
     {enableAutoPipelining: false, timeoutMs: 10});
@@ -192,4 +190,25 @@ test("a timeout rejects all in-flight calls and disposes the session once", asyn
   expect(disposed).toBe(1);
   await expect(db.ping()).rejects.toMatchObject({executionUnknown: false});
   expect(db.stats.connections).toBe(1);
+});
+
+test("binding snapshots binary inputs and never initializes bridge tables", async () => {
+  const {client, sql} = fixture();
+  using db = client();
+  const data = Uint8Array.of(255, 0, 80);
+  const write = db.set("k", data);
+  data.fill(42);
+  await write;
+  expect(await db.getBuffer("k")).toEqual(Uint8Array.of(255, 0, 80));
+  await expect(db.command(["CONFIG", "GET", "maxmemory"])).rejects.toThrow("unknown command");
+  expect(sql.db.query("SELECT name FROM sqlite_master WHERE name GLOB 'conn_*' OR name GLOB 'tier_*'").all()).toEqual([]);
+});
+
+test("binding rolls back all transaction writes on an unexpected SQLite error", async () => {
+  const {client, sql} = fixture();
+  using db = client();
+  sql.db.exec("CREATE TRIGGER reject_b BEFORE INSERT ON meta WHEN NEW.key = x'62' BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+  await expect(db.multi().set("a", "yes", {ex: 60}).set("b", "no").exec()).rejects.toThrow("internal error");
+  expect(await db.mget("a", "b")).toEqual([null, null]);
+  expect(await db.set("a", "recovered")).toBe("OK");
 });

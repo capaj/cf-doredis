@@ -1,5 +1,6 @@
 import { TYPE_TABLE, type SqlStorage, type SqlValue } from "../schema";
-import { byteKey, type EvictionCandidate, type Tier } from "../store";
+import { byteKey } from "../store";
+import type { EvictionCandidate, Tier } from "./store";
 import type { KeyType } from "../types";
 import { objectKeyFor, keyForObject, COLD_OBJECT_PREFIX, type ColdBucket } from "./bucket";
 import { decodeValue, encodeValue, type EvictedValue, type StoredType } from "./codec";
@@ -109,21 +110,21 @@ export const DEFAULT_TIER_POLICY: TierPolicy = {
 
 export class ColdObjectMissing extends Error {
   constructor(readonly objectKey: string) {
-    super(`radish: cold key ${objectKey} has no R2 object — its only copy is gone`);
+    super(`cf-doredis: cold key ${objectKey} has no R2 object — its only copy is gone`);
     this.name = "ColdObjectMissing";
   }
 }
 
 export class ColdKeyNotResident extends Error {
   constructor(readonly objectKey: string) {
-    super(`radish: a write reached cold key ${objectKey} without faulting it in first`);
+    super(`cf-doredis: a write reached cold key ${objectKey} without faulting it in first`);
     this.name = "ColdKeyNotResident";
   }
 }
 
 export class TierRowShapeError extends Error {
   constructor(type: StoredType, got: number, want: number) {
-    super(`radish: a decoded ${type} row has ${got} columns, the table takes ${want}`);
+    super(`cf-doredis: a decoded ${type} row has ${got} columns, the table takes ${want}`);
     this.name = "TierRowShapeError";
   }
 }

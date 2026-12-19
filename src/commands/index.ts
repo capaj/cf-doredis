@@ -31,10 +31,10 @@ export const isWrite = (name: string): boolean => lookup(name)?.write ?? false;
 
 export { extractKeys, satisfiesArity };
 
-export const keysOf = (argv: Command): Uint8Array[] => {
+export const keysOf = (argv: Command, commands = registry): Uint8Array[] => {
   const head = argv[0];
   if (head === undefined) return [];
-  const command = registry.get(decodeUtf8(head).toLowerCase());
+  const command = commands.get(decodeUtf8(head).toLowerCase());
   return command === undefined ? [] : extractKeys(command, argv);
 };
 
@@ -56,7 +56,7 @@ export function dispatch(ctx: Ctx, argv: Command): Reply {
 
   const spelling = decodeUtf8(head);
   const name = spelling.toLowerCase();
-  const spec = registry.get(name);
+  const spec = ctx.commands.get(name);
   if (spec === undefined) return unknownCommand(spelling, argv.slice(1).map(decodeUtf8));
   if (!satisfiesArity(spec.arity, argv.length)) return wrongArity(name);
 

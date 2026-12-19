@@ -8,13 +8,13 @@ if ((!measure && !["seed", "probe", "clean", "regional-seed", "regional-clean"].
   throw new Error("Provide seed, probe, run, pairs, clean, regional-seed, regional, regional-run or regional-clean and --bounded");
 }
 const dir = ".bench/edge/";
-const { BENCH_TOKEN, RADISH_URL } = await Bun.file(dir + "client.json").json();
-if (!BENCH_TOKEN || !/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/.test(RADISH_URL)) {
+const { BENCH_TOKEN, DOREDIS_URL } = await Bun.file(dir + "client.json").json();
+if (!BENCH_TOKEN || !/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/.test(DOREDIS_URL)) {
   throw new Error("Expected secrets for disposable workers.dev deployment");
 }
 const missed: {target: string; path: string; status: number}[] = [];
 async function invoke(target: string, path: string) {
-  const url = RADISH_URL.replace(".", "-" + target + ".") + (regional ? "/regional/" : "/") + path;
+  const url = DOREDIS_URL.replace(".", "-" + target + ".") + (regional ? "/regional/" : "/") + path;
   const response = await fetch(url, {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(60000),
     headers: { authorization: "Bearer " + BENCH_TOKEN },

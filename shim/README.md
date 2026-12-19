@@ -2,9 +2,21 @@
 
 The [Bun bridge](tcp-shim.ts) opens one authenticated WebSocket per TCP connection. Local tools such as `redis-cli` can speak binary RESP to the Worker. Only commands implemented by the Worker are available. See [compatibility and limits](../TECHNICAL.md).
 
-## Try it
+## Inspect a local binding
 
-Follow the [local Worker setup](../README.md#run-locally). Run the bridge from the repository root in another terminal. Use an unused port, especially if a local Redis instance is running.
+Stop your local app before accessing its SQLite files. Run this in the app's directory with the same Wrangler config, Worker name and database name. The config must own the local SQLite class `RedisDO`. The bridge starts a temporary local Worker with a fresh token scoped to one database, then listens on loopback. No Cloudflare login is required. Do not run two processes against the same SQLite state.
+
+```sh
+bun run connect --binding DATABASE --db demo --config wrangler.jsonc --port 16379
+# Another terminal
+redis-cli -p 16379 GET visits
+```
+
+Use Ctrl-C to stop the bridge and restart your app. In another project with this package and Wrangler installed, use `bunx --no-install cf-doredis connect` with the same options. The local TCP port grants full read and write access without authentication. Keep the listener private.
+
+## Connect to a network bridge
+
+Start the [optional network Worker](../README.md#optional-redis-bridge) and set the matching token. Use an unused port, especially if a local Redis instance is running.
 
 ```sh
 bun --env-file=.dev.vars shim/tcp-shim.ts --port 16379 --upstream 'ws://127.0.0.1:1337/connect?db=demo'
@@ -18,7 +30,7 @@ redis-cli -h 127.0.0.1 -p 16379 set greeting hello
 redis-cli -h 127.0.0.1 -p 16379 get greeting
 ```
 
-`RADISH_AUTH_TOKEN` is sent in the `x-radish-auth` header at upgrade. With scoped credentials, give the bridge the token for the selected name. Keep the listener private. Every client reaching this port inherits the bridge's access to the selected database and can issue destructive commands. The TCP side has no separate authentication or TLS. Use WSS outside loopback and avoid logging credentials.
+`DOREDIS_AUTH_TOKEN` is sent in the `x-doredis-auth` header at upgrade. With scoped credentials, give the bridge the token for the selected name. Keep the listener private. Every client reaching this port inherits the bridge's access to the selected database and can issue destructive commands. The TCP side has no separate authentication or TLS. Use WSS outside loopback and avoid logging credentials.
 
 | Option | Default | Effect |
 | --- | --- | --- |
@@ -39,7 +51,7 @@ import { startShim } from "./shim/tcp-shim"
 const shim = startShim({
   port: 0,
   upstream: "ws://127.0.0.1:1337/connect?db=demo",
-  authToken: Bun.env.RADISH_AUTH_TOKEN!,
+  authToken: Bun.env.DOREDIS_AUTH_TOKEN!,
 })
 try {
   const client = new Bun.RedisClient("redis://127.0.0.1:" + shim.port)

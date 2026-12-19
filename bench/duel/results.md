@@ -1,12 +1,12 @@
-# Embedded cf-radish and Upstash Redis
+# Embedded cf-doredis and Upstash Redis
 
-Time inside the calling Worker in milliseconds. Each cell gives p50 / p95 / p99 by nearest rank. Δ is the median paired difference in milliseconds, cf-radish minus Upstash. Wins, ties and losses are from cf-radish’s perspective. See the [method](README.md).
+Time inside the calling Worker in milliseconds. Each cell gives p50 / p95 / p99 by nearest rank. Δ is the median paired difference in milliseconds, cf-doredis minus Upstash. Wins, ties and losses are from cf-doredis’s perspective. See the [method](README.md).
 
 ## IAD · us-east-1
 
 [896 invocations](../results/duel-us-east-1.json) from 2026-12-18T03:00:13.550Z to 2026-12-18T03:00:50.777Z. 128 pairs per operation. All 1024 pairs validated.
 
-| Operation | cf-radish | Upstash | Δ | Wins | Ties | Losses |
+| Operation | cf-doredis | Upstash | Δ | Wins | Ties | Losses |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | First GET · 256 B | 14 / 19 / 29 | 6 / 17 / 69 | 7 | 9 | 1 | 118 |
 | Second GET · 256 B | 10 / 13 / 22 | 6 / 14 / 30 | 3 | 10 | 10 | 108 |
@@ -21,7 +21,7 @@ Time inside the calling Worker in milliseconds. Each cell gives p50 / p95 / p99 
 
 [896 invocations](../results/duel-eu-central-1.json) from 2026-12-18T03:01:43.864Z to 2026-12-18T03:02:52.960Z. 128 pairs per operation. All 1024 pairs validated.
 
-| Operation | cf-radish | Upstash | Δ | Wins | Ties | Losses |
+| Operation | cf-doredis | Upstash | Δ | Wins | Ties | Losses |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | First GET · 256 B | 102 / 115 / 118 | 96 / 99 / 374 | 6 | 30 | 5 | 93 |
 | Second GET · 256 B | 99 / 112 / 114 | 96 / 118 / 386 | 2 | 47 | 5 | 76 |

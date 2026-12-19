@@ -2,9 +2,9 @@ import { strict as assert } from "node:assert";
 import { Redis as Upstash } from "@upstash/redis";
 import { local } from "../bench/local";
 import { delta, metrics } from "../bench/probe";
-import { Redis } from "../sdk";
+import { Redis } from "../bridge/client";
 
-const { url, token, stop } = await local("optimized", Number(Bun.env.RADISH_SDK_PORT ?? 19385));
+const { url, token, stop } = await local("optimized", Number(Bun.env.DOREDIS_SDK_PORT ?? 19385));
 const ws = new Redis({ url, token, db: "alpha" });
 const rest = new Redis({ url: url + "/db/alpha", token, transport: "rest" });
 const beta = new Redis({ url, token, db: "beta" });
@@ -50,6 +50,24 @@ try {
     headers: { authorization: "Bearer " + token },
   })).status, 400);
   assert.equal((await fetch(url + "/db/alpha/get/k")).status, 401);
+  assert.equal((await fetch(url + "/get/k", {headers: {
+    "x-doredis-auth": token, "x-doredis-db": "alpha", "x-radish-db": "beta",
+  }})).status, 400);
+  const old = await fetch(url + "/get/k", {headers: {"x-radish-auth": token, "x-radish-db": "alpha"}});
+  assert.deepEqual(await old.json(), {result: "a"});
+  for (const protocol of ["doredis", "radish"]) {
+    const socket = new WebSocket(url.replace(/^http/, "ws") + "/connect?db=alpha",
+      [protocol, "auth." + Buffer.from(token).toString("base64url")]);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.onopen = () => resolve();
+        socket.onerror = () => reject(new Error("Protocol negotiation failed"));
+      });
+      assert.equal(socket.protocol, protocol);
+    } finally {
+      socket.close();
+    }
+  }
   console.log("Local workerd SDK, stock Upstash REST, reconnect and isolation passed", { reads });
 } finally {
   ws.close();
@@ -58,7 +76,7 @@ try {
   await stop();
 }
 
-const scoped = await local("optimized", Number(Bun.env.RADISH_SDK_PORT ?? 19385), true);
+const scoped = await local("optimized", Number(Bun.env.DOREDIS_SDK_PORT ?? 19385), true);
 const owner = new Redis({...scoped, db:"alpha"});
 const other = new Redis({...scoped, db:"beta"});
 try {

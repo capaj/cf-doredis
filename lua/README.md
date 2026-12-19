@@ -10,12 +10,12 @@ bun run tsc --project lua/tsconfig.json
 bun lua/check.ts
 ```
 
-The last command starts disposable local workerd and Redis instances. It uses the repository's Redis build if present, or `redis-server` from PATH. Set `REDIS_SERVER` to choose another binary or `LUA_TEST_PORT` to change the loopback Worker port. To run interactively, put `RADISH_AUTH_TOKEN` in the ignored `lua/.dev.vars` and run `bunx wrangler dev --local -c lua/wrangler.jsonc`. This configuration uses a separate Worker name and database namespace.
+The last command starts disposable local workerd and Redis instances. It uses the repository's Redis build if present, or `redis-server` from PATH. Set `REDIS_SERVER` to choose another binary or `LUA_TEST_PORT` to change the loopback Worker port. To run interactively, put `DOREDIS_AUTH_TOKEN` in the ignored `lua/.dev.vars` and run `bunx wrangler dev --local -c lua/wrangler.jsonc`. This configuration uses a separate Worker name and database namespace.
 
 ```ts
-import { Redis } from "./sdk";
+import { Redis } from "cf-doredis/bridge/client";
 
-const db = new Redis({ url: "http://127.0.0.1:8787", token: Bun.env.RADISH_AUTH_TOKEN! });
+const db = new Redis({ url: "http://127.0.0.1:8787", token: Bun.env.DOREDIS_AUTH_TOKEN! });
 const sha = await db.scriptLoad(`
   local n = redis.call("INCR", KEYS[1])
   if n == 1 then redis.call("EXPIRE", KEYS[1], ARGV[1]) end

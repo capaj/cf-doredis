@@ -1,5 +1,5 @@
 import { checkStringSize } from "./string";
-import { MAX_ROW_PAYLOAD_BYTES, TABLE_META, TYPE_TABLE, type SqlValue } from "../schema";
+import { MAX_ROW_PAYLOAD_BYTES, TABLE_META, type SqlValue } from "../schema";
 import { SCAN_CURSOR_EXPIRED, asBytes, matchGlob } from "../store";
 import { MAX_DEADLINE_MS } from "../expiry";
 import { PROTO_MAX_BULK_LEN, NO_SUCH_KEY, SYNTAX, invalidExpire } from "../errors";
@@ -64,14 +64,6 @@ const MS_PER_SECOND = 1000;
 const HALF_SECOND_MS = 500;
 const MAX_EXPIRE_SECONDS = I64_MAX / 1000n;
 const MIN_EXPIRE_SECONDS = I64_MIN / 1000n;
-
-const PAYLOAD_COLUMNS: Readonly<Record<Exclude<KeyType, "none">, string>> = {
-  string: "val",
-  hash: "field, val",
-  set: "member",
-  list: "seq, val",
-  zset: "member, score",
-};
 
 const del: CommandSpec["handler"] = (ctx, argv) => {
   let removed = 0;
@@ -159,29 +151,7 @@ const randomkey: CommandSpec["handler"] = (ctx) => {
 
 const checkDestination = (ctx: Ctx, from: Uint8Array, to: Uint8Array, type: KeyType) => {
   if (type !== "string" || to.length <= MAX_ROW_PAYLOAD_BYTES - PROTO_MAX_BULK_LEN) return;
-  const length = ctx.store.tiered
-    ? ctx.sql.exec<{ n: number }>("SELECT length(val) AS n FROM str WHERE key = ?", from).one().n
-    : ctx.store.meta.byKey<{ n: number }>("SELECT length(val) AS n FROM meta", from).one().n;
-  checkStringSize(to, length);
-};
-
-const moveKey = (
-  ctx: Ctx,
-  from: Uint8Array,
-  to: Uint8Array,
-  type: Exclude<KeyType, "none">,
-  deadline: number | null,
-): void => {
-  ctx.store.drop(to);
-  if (!ctx.store.tiered) {
-    if (type !== "string") ctx.sql.exec(`UPDATE ${TYPE_TABLE[type]} SET key = ? WHERE key = ?`, to, from);
-    ctx.store.transferMeta(from, to, false);
-    return;
-  }
-  ctx.sql.exec(`UPDATE ${TYPE_TABLE[type]} SET key = ? WHERE key = ?`, to, from);
-  ctx.store.untrack(from);
-  ctx.store.track(to, type);
-  if (deadline !== null) ctx.store.expireAt(to, deadline);
+  checkStringSize(to, ctx.store.stringLength(from));
 };
 
 const renameGeneric = (ctx: Ctx, argv: Command, nx: boolean): Reply => {
@@ -194,7 +164,8 @@ const renameGeneric = (ctx: Ctx, argv: Command, nx: boolean): Reply => {
   if (nx && ctx.store.typeOf(to) !== "none") return integer(0);
 
   checkDestination(ctx, from, to, type);
-  moveKey(ctx, from, to, type, deadlineOf(ctx, from));
+  ctx.store.drop(to);
+  ctx.store.transfer(from, to, type, false);
   return nx ? integer(1) : OK;
 };
 
@@ -217,26 +188,12 @@ const copy: CommandSpec["handler"] = (ctx, argv) => {
   const type = ctx.store.typeOf(from);
   if (type === "none") return integer(0);
 
-  const deadline = deadlineOf(ctx, from);
   const exists = ctx.store.typeOf(to) !== "none";
   if (exists && !replace) return integer(0);
   checkDestination(ctx, from, to, type);
   if (exists) ctx.store.drop(to);
 
-  if (!ctx.store.tiered && type === "string") {
-    ctx.store.transferMeta(from, to, true);
-    return integer(1);
-  }
-  const table = TYPE_TABLE[type];
-  const payload = PAYLOAD_COLUMNS[type];
-  ctx.sql.exec(
-    `INSERT INTO ${table} (key, ${payload})
-     SELECT ?, ${payload} FROM ${table} WHERE key = ?`,
-    to,
-    from,
-  );
-  ctx.store.track(to, type);
-  if (deadline !== null) ctx.store.expireAt(to, deadline);
+  ctx.store.transfer(from, to, type, true);
   return integer(1);
 };
 

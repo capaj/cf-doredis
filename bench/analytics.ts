@@ -1,10 +1,10 @@
 import { $ } from "bun";
 
-const { CLOUDFLARE_ACCOUNT_ID: account, RADISH_NAMESPACE_ID: namespace } = Bun.env;
+const { CLOUDFLARE_ACCOUNT_ID: account, DOREDIS_NAMESPACE_ID: namespace } = Bun.env;
 const [start, end] = Bun.argv.slice(2);
 if (!account?.match(/^[0-9a-f]{32}$/i) || !namespace?.match(/^[0-9a-f]{32}$/i) ||
   !start || !end || !(Date.parse(end) > Date.parse(start))) {
-  throw new Error("Provide CLOUDFLARE_ACCOUNT_ID, RADISH_NAMESPACE_ID, start and end UTC timestamps");
+  throw new Error("Provide CLOUDFLARE_ACCOUNT_ID, DOREDIS_NAMESPACE_ID, start and end UTC timestamps");
 }
 const token = Bun.env.CLOUDFLARE_API_TOKEN ?? (await $`bun run wrangler auth token --json`.quiet().json()).token;
 const from = new Date(start).toISOString().replace(".000Z", "Z");

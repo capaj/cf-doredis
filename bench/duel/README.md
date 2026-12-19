@@ -1,10 +1,10 @@
-# Embedded cf-radish vs Upstash from Workers in two regions
+# Embedded cf-doredis vs Upstash from Workers in two regions
 
 ## An independent object at each Worker location
 
-The [regional run](regional.md) on 18 December 2026 used one object per location with the same cf-radish engine, clients, fixture sizes, four lanes and paired operations as the [single-object run](results.md). In each region 896 Worker invocations produced 1,024 valid pairs with no missing responses. The slowest cf-radish operation was 35 ms in Ashburn and 26 ms in Frankfurt. The earlier multi-second stalls did not recur in this short run. Their cause remains unknown.
+The [regional run](regional.md) on 18 December 2026 used one object per location with the same cf-doredis engine, clients, fixture sizes, four lanes and paired operations as the [single-object run](results.md). In each region 896 Worker invocations produced 1,024 valid pairs with no missing responses. The slowest cf-doredis operation was 35 ms in Ashburn and 26 ms in Frankfurt. The earlier multi-second stalls did not recur in this short run. Their cause remains unknown.
 
-| Median time inside the Worker | Ashburn cf-radish | Ashburn Upstash | Frankfurt cf-radish | Frankfurt Upstash |
+| Median time inside the Worker | Ashburn cf-doredis | Ashburn Upstash | Frankfurt cf-doredis | Frankfurt Upstash |
 | --- | ---: | ---: | ---: | ---: |
 | First GET, 256 B | 7 ms | 6 ms | 5 ms | 95 ms |
 | Second GET, another key | 3 ms | 5 ms | 2 ms | 95 ms |
@@ -12,9 +12,9 @@ The [regional run](regional.md) on 18 December 2026 used one object per location
 | Eight 4 KiB GETs in a pipeline | 8 ms | 6 ms | 6 ms | 97 ms |
 | SET EX, 256 B | 15 ms | 6 ms | 21 ms | 95 ms |
 
-**Ashburn is the closer geographic comparison.** Upstash had lower medians in seven of the eight individual cases. The second GET reused the existing stub or REST client, and cf-radish won 122 of 128 pairs. Summing both GET times per invocation gave cf-radish 85 wins out of 128, with p95 of 15 vs 24 ms. Both GETs together are a derived statistic. Their keys were already known so applications could also batch them.
+**Ashburn is the closer geographic comparison.** Upstash had lower medians in seven of the eight individual cases. The second GET reused the existing stub or REST client, and cf-doredis won 122 of 128 pairs. Summing both GET times per invocation gave cf-doredis 85 wins out of 128, with p95 of 15 vs 24 ms. Both GETs together are a derived statistic. Their keys were already known so applications could also batch them.
 
-**Frankfurt shows the effect of locality.** cf-radish won all 1,024 pairs. The first GET fell from 102 ms in the prior shared-object run to 5 ms with a local object. We used one new temporary Upstash endpoint for both regions. Both addresses resolved to EC2 us-east-1 per [AWS ranges](https://docs.aws.amazon.com/vpc/latest/userguide/aws-ip-ranges.html) published 2026-12-18 01:07:05 UTC. The Frankfurt test therefore includes a transatlantic trip for Upstash. No Frankfurt Upstash instance or read replica was tested. The two cf-radish databases are independent, with no replication or shared write consistency. This topology suits regional keyspaces or independently seeded caches.
+**Frankfurt shows the effect of locality.** cf-doredis won all 1,024 pairs. The first GET fell from 102 ms in the prior shared-object run to 5 ms with a local object. We used one new temporary Upstash endpoint for both regions. Both addresses resolved to EC2 us-east-1 per [AWS ranges](https://docs.aws.amazon.com/vpc/latest/userguide/aws-ip-ranges.html) published 2026-12-18 01:07:05 UTC. The Frankfurt test therefore includes a transatlantic trip for Upstash. No Frankfurt Upstash instance or read replica was tested. The two cf-doredis databases are independent, with no replication or shared write consistency. This topology suits regional keyspaces or independently seeded caches.
 
 ### How placement was checked
 
@@ -24,24 +24,24 @@ We took the first object with matching codes, before timing any client operation
 
 ## One object shared by both regions
 
-**Upstash had the lower median in every tested case in both locations.** In this 18 December 2026 run, a 256 B GET from Ashburn took 14 ms median via a native cf-radish binding and 6 ms via Upstash REST. From Frankfurt the medians were 102 and 96 ms. cf-radish won 9 of 128 and 30 of 128 pairs respectively. The [full results](results.md) include all three percentiles, median paired differences, wins, losses and ties.
+**Upstash had the lower median in every tested case in both locations.** In this 18 December 2026 run, a 256 B GET from Ashburn took 14 ms median via a native cf-doredis binding and 6 ms via Upstash REST. From Frankfurt the medians were 102 and 96 ms. cf-doredis won 9 of 128 and 30 of 128 pairs respectively. The [full results](results.md) include all three percentiles, median paired differences, wins, losses and ties.
 
 ### What the single-object comparison covers
 
-One application Worker exported the [embedded Durable Object](../embedded/owner.ts) with cf-radish engine `4196e4a`, the integer SQLite layout and R2 disabled. Both providers stored the same 48 short-lived fixtures. The application first ran in Ashburn, created a single named object and populated both databases. We redeployed the same application with Frankfurt placement, retained its namespace and read the original data. Both runs used exactly one object and one Upstash endpoint. No regional data copies, cache, public cf-radish gateway or separate database Worker participated.
+One application Worker exported the [embedded Durable Object](../embedded/owner.ts) with cf-doredis engine `4196e4a`, the integer SQLite layout and R2 disabled. Both providers stored the same 48 short-lived fixtures. The application first ran in Ashburn, created a single named object and populated both databases. We redeployed the same application with Frankfurt placement, retained its namespace and read the original data. Both runs used exactly one object and one Upstash endpoint. No regional data copies, cache, public cf-doredis gateway or separate database Worker participated.
 
 - [Worker placement hints](https://developers.cloudflare.com/workers/configuration/placement/) targeted `aws:us-east-1` and `aws:eu-central-1`. Every measured response reported `cf-placement: remote-IAD` or `remote-FRA` respectively. The request ingress in both cases was Vienna. An object's [location](https://developers.cloudflare.com/durable-objects/reference/data-location/) is independent of the calling Worker.
 - The [temporary free Upstash service](https://upstash.com/pricing/redis) provided one unclaimed instance. Both IPv4 addresses observed at setup matched EC2 us-east-1 prefixes in the [AWS ranges](https://docs.aws.amazon.com/vpc/latest/userguide/aws-ip-ranges.html) published 2026-12-17 23:03:15 UTC. This identifies the endpoint's network region. The physical storage host was unverified. The test excluded paid regional read replicas.
-- The [Worker](app.ts) used [the two clients](../worker/clients.ts) in each request. Most operations used the native binding’s `stub.fetch` and the real cf-radish JSON dispatcher. The competing path used `@upstash/redis/cloudflare` 1.41.1 over HTTPS with retries, automatic pipelining, telemetry and automatic deserialization disabled. Both used the same deterministic, printable ASCII fixture values. Timers included the lazy stub lookup where applicable. Client object construction and fixture generation happened before timing.
-- A single application invocation issued one operation per provider sequentially. Half of each case ran cf-radish first. The first 256 B GET case also measured a second different key with the same client and stub before switching providers. Every other case started in its own invocation. “First” means first in the handler. Connection pools, the application and the object could be warm.
-- GET results and all eight ordered pipeline values were validated byte for byte. Each pipeline used one round trip per provider. SET overwrote one of eight keys and refreshed its 1,800-second expiry. Both replies had to be OK. The extra RPC GET case called the benchmark subclass directly and compared with Upstash GET. For three dependent keys (session → user → profile), cf-radish used one RPC with three dispatcher calls. Upstash used a single [EVAL](https://upstash.com/docs/redis/sdks/ts/commands/scripts/eval) with the equivalent three GETs. The custom RPC methods are benchmark examples.
+- The [Worker](app.ts) used [the two clients](../worker/clients.ts) in each request. Most operations used the native binding’s `stub.fetch` and the real cf-doredis JSON dispatcher. The competing path used `@upstash/redis/cloudflare` 1.41.1 over HTTPS with retries, automatic pipelining, telemetry and automatic deserialization disabled. Both used the same deterministic, printable ASCII fixture values. Timers included the lazy stub lookup where applicable. Client object construction and fixture generation happened before timing.
+- A single application invocation issued one operation per provider sequentially. Half of each case ran cf-doredis first. The first 256 B GET case also measured a second different key with the same client and stub before switching providers. Every other case started in its own invocation. “First” means first in the handler. Connection pools, the application and the object could be warm.
+- GET results and all eight ordered pipeline values were validated byte for byte. Each pipeline used one round trip per provider. SET overwrote one of eight keys and refreshed its 1,800-second expiry. Both replies had to be OK. The extra RPC GET case called the benchmark subclass directly and compared with Upstash GET. For three dependent keys (session → user → profile), cf-doredis used one RPC with three dispatcher calls. Upstash used a single [EVAL](https://upstash.com/docs/redis/sdks/ts/commands/scripts/eval) with the equivalent three GETs. The custom RPC methods are benchmark examples.
 - [performance.now()](https://developers.cloudflare.com/workers/runtime-apis/performance/) measured complete operations inside the deployed Worker, through decoded responses. This clock advances across I/O and cannot isolate CPU. Measurements exclude user-to-edge time and the forwarding from ingress to the application. This is a latency comparison under four concurrent invocations, with a small hot dataset. It provides no saturation or sustained throughput estimate.
 
 ### Outliers and interpretation
 
-The [Ashburn run](../results/duel-us-east-1.json) and [Frankfurt run](../results/duel-eu-central-1.json) each completed 896 invocations, including 128 repeat reads, for 1,024 paired timings per location. No invocation was missing and no validation failed. A few retrievals on cf-radish had a lower p99, but at 128 pairs this is only the second-slowest observation. Do not infer generally better tail latency from that percentile.
+The [Ashburn run](../results/duel-us-east-1.json) and [Frankfurt run](../results/duel-eu-central-1.json) each completed 896 invocations, including 128 repeat reads, for 1,024 paired timings per location. No invocation was missing and no validation failed. A few retrievals on cf-doredis had a lower p99, but at 128 pairs this is only the second-slowest observation. Do not infer generally better tail latency from that percentile.
 
-In Frankfurt the pipeline p95 favored cf-radish at 135 vs 456 ms. Four cf-radish operations at indices 121–123 exceeded a second, comprising one binding GET (4,973 ms), two SETs (4,995 and 2,588 ms) and one RPC GET (5,136 ms). The slowest Upstash operation was 560 ms. All these timings are retained. The indices reflect issuance order across lanes. They cannot establish a common cause.
+In Frankfurt the pipeline p95 favored cf-doredis at 135 vs 456 ms. Four cf-doredis operations at indices 121–123 exceeded a second, comprising one binding GET (4,973 ms), two SETs (4,995 and 2,588 ms) and one RPC GET (5,136 ms). The slowest Upstash operation was 560 ms. All these timings are retained. The indices reflect issuance order across lanes. They cannot establish a common cause.
 
 The [namespace analytics query](../results/analytics-duel.json) returned no samples for this window. We could verify Worker execution locations and the namespace ID across deployments. The physical object location and cause of the stalls are unknown.
 
@@ -55,7 +55,7 @@ Live runs consume Cloudflare and Upstash resources. Use a disposable Upstash dat
 
 ```sh
 umask 077
-export DB="cf-radish-duel-$(bun -e 'console.log(crypto.randomUUID().slice(0,8))')"
+export DB="cf-doredis-duel-$(bun -e 'console.log(crypto.randomUUID().slice(0,8))')"
 bun bench/duel/config.ts "$DB"
 bun -e 'const {DB,WORKERS_SUBDOMAIN,UPSTASH_REDIS_REST_URL:UPSTASH_URL,UPSTASH_REDIS_REST_TOKEN:UPSTASH_TOKEN}=Bun.env
 if (!WORKERS_SUBDOMAIN || !UPSTASH_URL || !UPSTASH_TOKEN) throw Error("Missing test configuration")

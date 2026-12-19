@@ -10,7 +10,7 @@ import {
 } from "../src/commands/spec";
 import { formatDouble } from "../src/dtoa";
 import { keyHash } from "../src/meta";
-import { encodeReply } from "../src/resp";
+import { encodeReply } from "../bridge/resp";
 import { applySchema, type SqlStorage } from "../src/schema";
 import { Store } from "../src/store";
 import { type Command, type Reply, decodeUtf8, encodeUtf8 } from "../src/types";
@@ -179,7 +179,7 @@ describe("integer primary key storage", () => {
     r("MSET", a, "1", b, "2", b, "3");
     expect(r("MGET", a, b)).toEqual(["1", "3"]);
     expect(r("DEL", a)).toBe(1);
-    store = new Store(sql, () => clock, false, "blob");
+    store = new Store(sql, () => clock, "blob");
     expect(store.meta.integer).toBe(true);
     expect(r("SET", b, "4", "XX")).toBe("OK");
     expect(r("INCR", b)).toBe(5);

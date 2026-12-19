@@ -20,7 +20,7 @@ import {
   TABLE_SCAN_CURSOR,
 } from "../schema";
 import { asBytes, matchGlob } from "../store";
-import { MAX_RESPONSE_BYTES } from "../resp";
+import { MAX_RESPONSE_BYTES } from "../../sdk/limits";
 import { addToCardinality, cardinality, dropKeyWhenEmpty } from "./cardinality";
 import {
   type CommandSpec,

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 
 import { dispatch, registry } from "../src/commands";
 import type { Ctx } from "../src/commands/spec";
-import { encodeReply } from "../src/resp";
+import { encodeReply } from "../bridge/resp";
 import { applySchema, type SqlStorage } from "../src/schema";
 import { Store } from "../src/store";
 import { type Command, type Reply, decodeUtf8, encodeUtf8 } from "../src/types";

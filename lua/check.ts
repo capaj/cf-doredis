@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { local } from "../bench/local";
 import { redisServer } from "../bench/redis";
-import { Redis } from "../sdk";
+import { Redis } from "../bridge/client";
 
 const {url, token, stop} = await local("lua", Number(process.env.LUA_TEST_PORT ?? 18627));
 const clients = Array.from({length: 8}, (_, i) =>

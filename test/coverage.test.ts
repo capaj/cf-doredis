@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { registry } from "../src/commands";
+import { registry } from "../bridge/server";
 
 const TEST_DIR = import.meta.dir;
 const THIS_FILE = "coverage.test.ts";
