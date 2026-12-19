@@ -2,10 +2,11 @@ import {
   getOrSetCall, loadCache, rateLimitCall, type GetOrSetOptions, type RateLimitOptions, type RateLimitResult,
 } from "./native";
 import { type Call, RedisError, TransportError } from "./protocol";
-import { type Prepared, type RedisConfig, Transport } from "./transport";
+import type { RedisBinding } from "./rpc";
+import { type BindingConfig, type BindingOptions, type Prepared, type RedisConfig, Transport } from "./transport";
 
 export { RedisError, TransportError };
-export type { RedisConfig, GetOrSetOptions, RateLimitOptions, RateLimitResult };
+export type { RedisConfig, RedisBinding, BindingOptions, GetOrSetOptions, RateLimitOptions, RateLimitResult };
 
 type Key = string | Uint8Array;
 type Integer = number | string;
@@ -206,14 +207,19 @@ export class Redis extends Commands<false> {
   readonly #batchSize: number;
   #waiting: Waiting[] = [];
   #bytes = 0;
+  #args = 0;
 
-  constructor(config: RedisConfig) {
+  constructor(config: RedisConfig | BindingConfig) {
     super();
     this.#transport = new Transport(config);
     this.#batchSize = config.enableAutoPipelining === false ? 1 : (config.maxBatchSize ?? 128);
     if (!Number.isInteger(this.#batchSize) || this.#batchSize < 1 || this.#batchSize > 1024) {
       throw new RangeError("maxBatchSize must be between 1 and 1024");
     }
+  }
+
+  static fromBinding(binding: RedisBinding, options: BindingOptions = {}) {
+    return new Redis({ ...options, binding });
   }
 
   static fromEnv(config: Omit<RedisConfig, "url" | "token"> = {}) {
@@ -246,9 +252,11 @@ export class Redis extends Commands<false> {
     return new Promise<unknown>((resolve, reject) => {
       const prepared = this.#transport.prepare(call);
       const size = prepared.bytes.length + 1;
-      if (this.#bytes + size + 1 > this.#transport.maxBytes) this.#flush();
+      if (this.#bytes + size + 1 > this.#transport.maxBytes ||
+          this.#args + call.args.length > this.#transport.maxArguments) this.#flush();
       this.#waiting.push({ call: prepared, resolve, reject });
       this.#bytes += size;
+      this.#args += call.args.length;
       if (this.#waiting.length >= this.#batchSize) this.#flush();
       else if (this.#waiting.length === 1) queueMicrotask(() => this.#flush());
     }) as Promise<T>;
@@ -259,6 +267,7 @@ export class Redis extends Commands<false> {
     const batch = this.#waiting;
     this.#waiting = [];
     this.#bytes = 0;
+    this.#args = 0;
     this.#transport.send(batch.map((p) => p.call)).then(
       (values) => batch.forEach((p, i) => {
         const answer = values[i];
@@ -279,23 +288,30 @@ export class Redis extends Commands<false> {
     const packets: Promise<unknown[]>[] = [];
     let batch: Prepared[] = [];
     let size = 1;
+    let args = 0;
     for (const call of calls) {
-      if (batch.length && (size + call.bytes.length + 1 > this.#transport.maxBytes || batch.length >= 1024)) {
+      if (batch.length && (size + call.bytes.length + 1 > this.#transport.maxBytes ||
+          args + call.args.length > this.#transport.maxArguments || batch.length >= 1024)) {
         packets.push(this.#transport.send(batch));
         batch = [];
         size = 1;
+        args = 0;
       }
       batch.push(call);
       size += call.bytes.length + 1;
+      args += call.args.length;
     }
     packets.push(this.#transport.send(batch));
     return (await Promise.all(packets)).flat();
   }
+
+  [Symbol.dispose]() { this.close(); }
 
   close(): void {
     this.#transport.close();
     for (const p of this.#waiting) p.reject(new TransportError("Redis client disconnected", false));
     this.#waiting = [];
     this.#bytes = 0;
+    this.#args = 0;
   }
 }

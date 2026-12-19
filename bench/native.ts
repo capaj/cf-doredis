@@ -3,7 +3,7 @@ import { Redis } from "../sdk";
 import { local } from "./local";
 import { delta, metrics, type Endpoint } from "./probe";
 
-async function check(endpoint: Endpoint) {
+async function check(endpoint: Endpoint, sessionsOnly = false) {
   const {url, token} = endpoint;
   const db = "native-" + crypto.randomUUID();
   const rest = new Redis({url, token, db, transport: "rest"});
@@ -19,14 +19,39 @@ async function check(endpoint: Endpoint) {
   async function measure<T>(op: string, label: string, writes: number, alarms = 0) {
     const before = await metrics(endpoint, db);
     const reply = await rpc<T>(op);
-    const cost = delta(before, await metrics(endpoint, db));
+    const after = await metrics(endpoint, db);
+    const cost = delta(before, after);
     counts[label] = {rowsRead: cost.rowsRead!, rowsWritten: cost.rowsWritten!, setAlarms: cost.setAlarms!};
     assert.equal(cost.rowsWritten, writes, label + " SQL writes");
     assert.equal(cost.setAlarms, alarms, label + " alarm writes");
     assert.equal(cost.alarms, 0);
+    if (op.startsWith("session")) {
+      const sample = counts[label]!;
+      for (const key of ["rpcSessions", "rpcBatches", "rpcCommands"]) sample[key] = after[key]! - before[key]!;
+      assert.equal(sample.rpcSessions, 1);
+      assert.deepEqual([cost.connections, cost.messages, cost.rest], [0, 0, 0]);
+      if (op !== "session-native") {
+        assert.deepEqual((reply as {stats: object}).stats, {
+          connections: sample.rpcSessions, messages: sample.rpcBatches, commands: sample.rpcCommands,
+        });
+      }
+    }
     return reply;
   }
   try {
+    if (sessionsOnly) {
+      const start = new Date();
+      const sessions = 32, perSession = 16;
+      for (let i = 0; i < sessions; i++) {
+        assert.deepEqual(await rpc("session-parallel"), {
+          replies: Array.from({length: perSession}, (_, j) => i * perSession + j + 1),
+          stats: {connections: 1, messages: perSession, commands: perSession},
+        });
+      }
+      const sample = {start, end: new Date(), sessions, batches: sessions * perSession, commands: sessions * perSession};
+      console.log(sample);
+      return sample;
+    }
     type Limit = Awaited<ReturnType<Redis["rateLimit"]>>;
     const first = await measure<Limit>("limit", "first", 2, 1);
     assert.deepEqual(first, {success: true, limit: 2, remaining: 1, reset: first.reset});
@@ -48,6 +73,19 @@ async function check(endpoint: Endpoint) {
     }
     assert.equal(await measure("recover", "loader recovery", 2), "ok");
     assert.deepEqual(await measure("binary", "binary", 2), [0, 255, 254, 128]);
+    const stats = (messages: number, commands: number) => ({connections: 1, messages, commands});
+    const session = await measure<{quota: Limit}>("session", "mixed SDK session", 7);
+    assert.deepEqual(session, {
+      ok: "OK", id: "user", quota: {success: true, remaining: 4, limit: 5, reset: session.quota.reset},
+      user: {name: "Ada"}, hits: [{name: "Ada"}, 1], counts: [1, 2], stats: stats(5, 9),
+    });
+    assert.deepEqual(await measure("session-reads", "dependent reads", 0), {
+      user: {name: "Ada"}, n: 2, stats: stats(3, 3),
+    });
+    assert.deepEqual(await measure("session-parallel", "16 in flight", 16), {
+      replies: Array.from({length: 16}, (_, i) => i + 1), stats: stats(16, 16),
+    });
+    assert.deepEqual(await measure("session-native", "native target", 3), {remaining: 3});
     const shared = await Promise.all(Array.from({length: 8}, () => rpc<{ran: boolean, value: string}>("shared")));
     assert.equal(shared.filter(r => r.ran).length, 1);
     assert.equal(new Set(shared.map(r => r.value)).size, 1);
@@ -76,12 +114,14 @@ if (Bun.argv.includes("--bounded")) {
   const url = (await Bun.file(".bench/native/origin").text()).trim();
   if (!/^https:\/\/cf-radish-native-[a-f0-9]{8}\.[a-z0-9-]+\.workers\.dev$/.test(url)) throw Error("Unexpected origin");
   const {RADISH_AUTH_TOKEN: token} = await Bun.file(".bench/native/secrets.json").json();
-  const counts = await check({url, token});
+  const sessionsOnly = Bun.argv.includes("--sessions-only");
+  const counts = await check({url, token}, sessionsOnly);
   if (Bun.argv.includes("--record")) {
     const sample = {measuredAt: new Date().toISOString(), target: "Cloudflare Workers + SQLite Durable Object", counts};
-    await Bun.write("bench/results/native.json", JSON.stringify(sample, null, 2) + "\n");
+    const file = sessionsOnly ? "rpc-sessions" : "native";
+    await Bun.write("bench/results/" + file + ".json", JSON.stringify(sample, null, 2) + "\n");
   }
 } else {
   const localWorker = await local("native", Number(Bun.env.RADISH_NATIVE_PORT ?? 19386));
-  try { await check(localWorker) } finally { await localWorker.stop() }
+  try { await check(localWorker, Bun.argv.includes("--sessions-only")) } finally { await localWorker.stop() }
 }

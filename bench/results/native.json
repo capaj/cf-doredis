@@ -1,5 +1,5 @@
 {
-  "measuredAt": "2026-12-19T09:59:38.760Z",
+  "measuredAt": "2026-12-19T10:32:13.116Z",
   "target": "Cloudflare Workers + SQLite Durable Object",
   "counts": {
     "first": {
@@ -56,6 +56,38 @@
       "rowsRead": 4,
       "rowsWritten": 2,
       "setAlarms": 0
+    },
+    "mixed SDK session": {
+      "rowsRead": 18,
+      "rowsWritten": 7,
+      "setAlarms": 0,
+      "rpcSessions": 1,
+      "rpcBatches": 5,
+      "rpcCommands": 9
+    },
+    "dependent reads": {
+      "rowsRead": 3,
+      "rowsWritten": 0,
+      "setAlarms": 0,
+      "rpcSessions": 1,
+      "rpcBatches": 3,
+      "rpcCommands": 3
+    },
+    "16 in flight": {
+      "rowsRead": 48,
+      "rowsWritten": 16,
+      "setAlarms": 0,
+      "rpcSessions": 1,
+      "rpcBatches": 16,
+      "rpcCommands": 16
+    },
+    "native target": {
+      "rowsRead": 7,
+      "rowsWritten": 3,
+      "setAlarms": 0,
+      "rpcSessions": 1,
+      "rpcBatches": 0,
+      "rpcCommands": 0
     }
   }
 }

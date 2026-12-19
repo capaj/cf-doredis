@@ -12,7 +12,9 @@ The [D1 read replication benchmark](d1/README.md) compares the local cf-radish b
 
 ## Native rate-limit and cache probe
 
-Run `bun bench/native.ts` locally. This starts an isolated copy of the [probe Worker](native-worker.ts), drives the production `RedisDO` over binding RPC and checks the same keys through the SDK. The recovery test deliberately throws `test origin failure` in a callback. Wrangler can log this expected exception. The runner asserts the subsequent successful load and exits nonzero on any failed assertion.
+Run `bun bench/native.ts` locally. This starts an isolated copy of the [probe Worker](native-worker.ts), drives the production `RedisDO` over binding RPC and checks the same keys through the SDK. It verifies one target per used client, compares SDK batches and commands against object-side counters and checks for unintended socket or REST traffic. The recovery test deliberately throws `test origin failure` in a callback. Wrangler can log this expected exception. The runner asserts the subsequent successful load and exits nonzero on any failed assertion.
+
+Run `bun bench/native.ts --sessions-only` for a separate, bounded accounting check. Each of 32 Worker invocations sends 16 concurrent increments on its own SDK session with automatic batching off. The driver validates every reply against one increasing counter and checks the opening, batch and command counts. This mode avoids metrics probes, other database calls and TTLs. The [deployed run](results/rpc-sessions.json) records the UTC interval and client counts.
 
 The [deployed measurements](results/native.json) are explained in the [technical report](../TECHNICAL.md#native-rate-limits-and-cache-fills). To repeat on a paid account, use a unique temporary name and your own workers.dev label in `SUBDOMAIN`. Set `CLOUDFLARE_ACCOUNT_ID` and authenticate Wrangler. Check the name is unused. Run the deployment block only once. The runner uses one fresh database per invocation, 24 concurrent limiter calls, two groups of 16 concurrent loader calls and eight separate Worker requests sharing one fill. It has no timed load loop. Use the record flag only to replace the saved sample.
 
@@ -23,6 +25,17 @@ export DB="cf-radish-native-$(bun -e 'console.log(crypto.randomUUID().slice(0,8)
 printf 'https://%s.%s.workers.dev' "$DB" "${SUBDOMAIN:?}" > .bench/native/origin
 bun -e 'console.log(JSON.stringify({ RADISH_AUTH_TOKEN: crypto.randomUUID()+crypto.randomUUID() }))' > .bench/native/secrets.json
 bun run wrangler deploy -c bench/native.jsonc --name "$DB" --var RADISH_METRICS:1 --secrets-file .bench/native/secrets.json
+```
+
+Allow the new route to propagate. Check `/health` returns JSON. Run the isolated check first. Keep other traffic out of the namespace until the next UTC minute so the [analytics query](analytics.ts) can isolate that window. Give Cloudflare time to populate the results. Pass the namespace ID as `RADISH_NAMESPACE_ID`, and the beginning and end UTC timestamps as the two positional arguments. The adaptive counts can be sampled or absent.
+
+```sh
+bun bench/native.ts --bounded --sessions-only --record
+```
+
+Then run the full probe.
+
+```sh
 bun bench/native.ts --bounded --record
 ```
 

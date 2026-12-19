@@ -35,6 +35,35 @@ Reuse one client across requests in a long-lived process. The example closes it 
 
 In a Cloudflare Worker, create a client per invocation. [Worker I/O isolation](https://developers.cloudflare.com/workers/observability/errors/#cannot-perform-io-on-behalf-of-a-different-request) prevents reusing an open socket across independent requests. The REST transport rejects redirects without forwarding the token. If the app owns the database, the [native binding example](../bench/embedded/README.md) shows how trusted Worker code can skip the public endpoint entirely.
 
+## Embedded Worker sessions
+
+Pass one typed Durable Object stub to `Redis.fromBinding` inside your request handler. The app supplies authorization. Use a trusted database name, and deploy a version of [RedisDO](../src/do.ts) with `openSession()`. The SDK needs no URL, token or WebSocket for this transport.
+
+```ts
+import { Redis } from "./sdk"
+import type { RedisDO } from "./src/do"
+
+async function profile(env: { DATABASE: DurableObjectNamespace<RedisDO> }, sessionId: string) {
+  using db = Redis.fromBinding(env.DATABASE.getByName("shop"))
+  const userId = await db.get<string>("session:" + sessionId)
+  if (!userId) return null
+  const [user, prefs] = await Promise.all([
+    db.get("user:" + userId),
+    db.hgetall("prefs:" + userId),
+  ])
+  return { user, prefs }
+}
+```
+
+On a hit this sends three commands in two batches through one session. The initial lookup determines the next keys. The two independent lookups share a batch. Pass the same client to helpers. Each used client opens a separate session, even if two clients point at the same database.
+
+- **Billing.** The first flush calls `openSession()` and sends its batch using [promise pipelining](https://developers.cloudflare.com/workers/runtime-apis/rpc/#promise-pipelining). Further batches call the returned `RpcTarget`. [Cloudflare counts the whole session as one Durable Object request](https://developers.cloudflare.com/durable-objects/platform/pricing/#compute-billing). Awaiting dependent batches still incurs separate network trips. Object duration, SQL, alarm invocations, app CPU and logging have their own meters. Keep sessions short, especially around slow origin calls.
+- **Ordering.** Independent batches can be in flight together. Each receives its own ordered replies. Use `pipeline().exec()` for an explicit group and `multi().exec()` for an atomic transaction. Other clients can interleave between batches. Stateful socket commands such as WATCH and SUBSCRIBE require a dedicated WebSocket. A batch accepts 1–1,024 commands, at most 8,192 total arguments and 2 MiB of RESP input. The existing 512 KiB transaction queue and 8 MiB reply limits apply.
+- **Lifetime.** Keep the client local to the [Worker execution context](https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/). Await all operations before leaving the `using` scope, including a final `return await db.get(key)`. Alternatively call `db.close()` in `finally`. Closing, a timeout or transport failure ends the binding session. Create a fresh client and stub for future work. Sent mutations can have unknown outcomes. No batch is automatically replayed. Ordinary Redis command errors keep the session usable.
+- **Options.** `Redis.fromBinding(stub, { enableAutoPipelining, maxBatchSize, automaticDeserialization, timeoutMs })` uses the ordinary SDK defaults. `stats.connections` counts opening attempts, `stats.messages` counts submitted batches, and `stats.commands` counts commands including cache coordination. An unused client opens nothing.
+
+For applications using just the two native methods, `using session = await stub.openSession()` exposes `session.rateLimit(...)` and `session.getOrSet(...)` directly. This form explicitly awaits session creation. Direct calls such as `stub.rateLimit(...)` remain available for one-off operations.
+
 ## Native rate limits and cache fills
 
 These are cf-radish extensions. Both the [embedded binding](../README.md#native-rate-limiting-and-caching) and the cf-radish SDK expose the same methods. Stock Redis and Upstash servers do not implement these commands.
@@ -63,7 +92,7 @@ The counter is a Redis string with a TTL. `GET`, `PTTL` and `DEL` inspect and re
 
 - `leaseMs` defaults to 10,000 and accepts 1 through 60,000. Allow for the network trip to commit. `waitTimeoutMs` defaults to the lease length and bounds waiting behind another loader. Zero fails immediately on contention. Set a separate timeout on the origin request. A timed-out caller cannot stop arbitrary loader work already in progress.
 - A throw or timeout attempts to release the lease. A disconnect, eviction or restart can lead to another load. Use side-effect-free loaders. Only the completed cache entry is durable. A lost commit reply is never replayed automatically.
-- A binding call waits for notification inside the object. SDK calls use one claim on a hit, a claim and commit on a normal miss, and bounded backoff during contention. Each attempt can incur request charges. The object holds up to 1,024 claims and 1,024 waiting binding calls. Loader keys must fit 4,096 bytes. No periodic task runs for these leases.
+- A direct native binding call waits for notification inside the object. SDK calls use one claim on a hit, a claim and commit on a normal miss, and bounded backoff during contention. These steps reuse the same RPC session with `fromBinding`. WebSocket or REST attempts can incur additional request charges. The object holds up to 1,024 claims and 1,024 waiting native calls. Loader keys must fit 4,096 bytes. No periodic task runs for these leases.
 
 **Wire protocol.** Use these forms over RESP or send the arguments as a JSON command array to REST. The SDK maps integer flags to its public results.
 
@@ -79,12 +108,12 @@ The SDK manages `CACHE.FILL` internally. It is disallowed in MULTI. None of the 
 
 ## Ordering and failures
 
-* The first operation opens a persistent WebSocket. The client offers `radish` and `auth.<base64url of UTF-8 token>` as subprotocols. The Worker returns only `radish`. Messages contain concatenated binary RESP2 commands. The client sends no keepalives.
+* On the WebSocket transport, the first operation opens a persistent connection. The client offers `radish` and `auth.<base64url of UTF-8 token>` as subprotocols. The Worker returns only `radish`. Messages contain concatenated binary RESP2 commands. The client sends no keepalives.
 * Calls made together before the next microtask flush in submission order, including mixed reads and writes. Awaiting every command individually prevents batching. Set `enableAutoPipelining: false` for one message per call. `maxBatchSize` defaults to 128 and accepts 1 through 1,024. Explicit `pipeline().exec()` flushes any preceding automatic batch first. The REST transport serializes HTTP batches to maintain order.
-* A pipeline is non-atomic. Requests split automatically at transport byte limits and explicit pipelines also split after 1,024 commands. Use `multi().exec()` for atomic isolation. It sends exactly one transaction. Invalid command names or arities abort the transaction. An ordinary execution error leaves successful sibling writes committed.
+* A pipeline is non-atomic. Requests split automatically at transport byte limits and the 8,192-argument batch limit for REST and RPC. Explicit pipelines also split after 1,024 commands. Use `multi().exec()` for atomic isolation. It sends exactly one transaction. Invalid command names or arities abort the transaction. An ordinary execution error leaves successful sibling writes committed.
 * Auto-pipelined calls settle independently. Explicit pipelines and transactions throw a `RedisError` on a failed command. Use `exec({ keepErrors: true })` for per-command `{ result }` and `{ error }` entries. A transaction discarded before execution rejects the whole operation. Each `exec` consumes the queued commands.
-* There is no automatic redispatch. Connection loss or a timeout invalidates the affected socket and rejects pending work. A later call opens a fresh socket. `timeoutMs` defaults to 10,000 per WebSocket batch or active fetch. For a `TransportError`, `executionUnknown` describes the affected transport batch. A split pipeline may already have executed other batches. After an ambiguous outcome use application-level reconciliation or deduplication before repeating mutations. There is no cross-connection ordering guarantee for commands whose status is unknown.
-* `redis.stats` returns a snapshot of opened sockets, outgoing messages or HTTP requests and submitted user commands. It excludes the implicit MULTI and EXEC frames. These are client counters. They do not prove execution or measure billing.
+* There is no automatic redispatch. Connection loss or a timeout invalidates the affected socket and rejects pending work. A later call opens a fresh WebSocket. A failed RPC session requires a fresh client. `timeoutMs` defaults to 10,000 per WebSocket or RPC batch or active fetch. For a `TransportError`, `executionUnknown` describes the affected transport batch. A split pipeline may already have executed other batches. After an ambiguous outcome use application-level reconciliation or deduplication before repeating mutations. There is no cross-connection ordering guarantee for commands whose status is unknown.
+* `redis.stats` returns a snapshot of opened sockets or RPC session attempts, outgoing messages or HTTP requests and submitted commands. It excludes the implicit MULTI and EXEC frames. These are client counters. They do not prove execution or measure billing.
 
 ## Data and coverage
 
@@ -92,7 +121,7 @@ The [typed API](index.ts) covers strings and counters, expiry, key lookup and sc
 
 Objects and arrays passed as values serialize to JSON. By default JSON-like strings are parsed on reads. Set `automaticDeserialization: false` for text and raw RESP2 array shapes, including flat HGETALL results. With automatic parsing, HGETALL and HMGET produce objects or null. Use explicit type parameters such as `get<number>("n")` for known data. Type arguments do not validate stored values.
 
-Use `bigint` or decimal strings for exact integer arguments outside JavaScript's safe range. Unsafe top-level integer replies come back as decimal strings. Inside JSON objects, store large integers as strings to prevent rounding. For binary keys and values use WebSocket transport with `Uint8Array`. Retrieve bytes with `getBuffer(key)` or `command(args, { binary: true })`. REST supports binary reads through base64. The SDK rejects binary arguments on its JSON request path.
+Use `bigint` or decimal strings for exact integer arguments outside JavaScript's safe range. Unsafe top-level integer replies come back as decimal strings. Inside JSON objects, store large integers as strings to prevent rounding. For binary keys and values use WebSocket or binding transport with `Uint8Array`. Retrieve bytes with `getBuffer(key)` or `command(args, { binary: true })`. REST supports binary reads through base64. The SDK rejects binary arguments on its JSON request path.
 
 The Worker caps incoming WS messages at 2 MiB, HTTP bodies at 1 MiB, REST arguments at 8,192 per request, transaction queues at 512 KiB including bookkeeping, and aggregate responses at 8 MiB of RESP2 data before JSON or base64 expansion. Keep batches small enough for their expected replies. A response size failure can occur after writes. The client limits in-flight work to 8,192 commands or 32 MiB of serialized requests.
 

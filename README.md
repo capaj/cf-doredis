@@ -2,7 +2,7 @@
 
 # cf-radish
 
-A Redis-compatible database prototype on Cloudflare. Each database lives in one SQLite-backed Durable Object. A TypeScript client speaks binary RESP over a persistent, hibernating WebSocket or uses the Upstash REST protocol over fetch.
+A Redis-compatible database prototype on Cloudflare. Each database lives in one SQLite-backed Durable Object. The TypeScript client supports request-scoped RPC sessions inside Workers, binary RESP over a persistent WebSocket with hibernation, and the Upstash REST protocol over fetch.
 
 Forked from [Dhravya/radish](https://github.com/Dhravya/radish/tree/98768e8124ca24ec3f76211daa45290392f6eefa). [MIT](LICENSE) © 2024 Dhravya Shah. The optional Lua build includes [additional third-party notices](lua/THIRD_PARTY.txt).
 
@@ -48,16 +48,17 @@ Set `transport: "rest"` to use HTTP. A stock `@upstash/redis` client can use the
 
 ## Native rate limiting and caching
 
-An application Worker can call these methods directly through a typed Durable Object binding. Export `RedisDO` from the Worker entrypoint and use the `DATABASE` binding and SQLite migration in [wrangler.jsonc](wrangler.jsonc). For an existing object, follow the [binding guide](bench/embedded/README.md#use-the-binding-in-an-app) to keep the same namespace. The binding is trusted and bypasses HTTP authentication.
+Use one [RPC session](sdk/README.md#embedded-worker-sessions) per incoming Worker request and database. Export `RedisDO` from the Worker entrypoint and use the `DATABASE` binding and SQLite migration in [wrangler.jsonc](wrangler.jsonc). For an existing object, follow the [binding guide](bench/embedded/README.md#use-the-binding-in-an-app) to keep the same namespace. The binding is trusted and bypasses HTTP authentication.
 
 ```ts
 import { RedisDO } from "./src/do"
+import { Redis } from "./sdk"
 export { RedisDO }
 
 type Env = { DATABASE: DurableObjectNamespace<RedisDO> }
 
 async function catalog(env: Env, userId: string, loadCatalog: () => Promise<string[]>) {
-  const db = env.DATABASE.getByName("shop")
+  using db = Redis.fromBinding(env.DATABASE.getByName("shop"))
   const quota = await db.rateLimit("catalog:limit:" + userId, { limit: 60, windowMs: 60_000 })
   if (!quota.success) {
     const seconds = Math.max(1, Math.ceil((quota.reset - Date.now()) / 1000))
@@ -68,7 +69,7 @@ async function catalog(env: Env, userId: string, loadCatalog: () => Promise<stri
 }
 ```
 
-Each user has a fixed window starting with their first accepted call. The public catalog is shared. Include the tenant, user and relevant query parameters in cache keys for personalized responses. The [TypeScript SDK](sdk/README.md#native-rate-limits-and-cache-fills) exposes both methods over WebSockets and REST. See [measured write counts](TECHNICAL.md#native-rate-limits-and-cache-fills).
+The quota check and conditional catalog lookup use one [billable RPC session](https://developers.cloudflare.com/durable-objects/platform/pricing/#compute-billing). Each user has a fixed window starting with their first accepted call. The public catalog is shared. Include the tenant, user and relevant query parameters in cache keys for personalized responses. The [TypeScript SDK](sdk/README.md#native-rate-limits-and-cache-fills) also exposes both methods over WebSockets and REST. See [measured write counts](TECHNICAL.md#native-rate-limits-and-cache-fills).
 
 ## Deploy an isolated test database
 

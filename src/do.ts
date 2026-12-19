@@ -1,4 +1,5 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, RpcTarget } from "cloudflare:workers";
+import { executeBatch } from "./rpc";
 import { Store } from "./store";
 import { SessionExecutor } from "./session";
 import { Expiry, GC_BATCH } from "./expiry";
@@ -32,6 +33,27 @@ export interface Env {
   RADISH_META_LAYOUT?: MetaLayout;
 }
 
+class RedisSession extends RpcTarget {
+  readonly #db: RedisDO;
+
+  constructor(db: RedisDO) {
+    super();
+    this.#db = db;
+  }
+
+  execute(payload: Uint8Array, transaction: boolean) {
+    return executeBatch(this.#db, payload, transaction);
+  }
+
+  rateLimit(...args: Parameters<RedisDO["rateLimit"]>) {
+    return this.#db.rateLimit(...args);
+  }
+
+  getOrSet(...args: Parameters<RedisDO["getOrSet"]>) {
+    return this.#db.getOrSet(...args);
+  }
+}
+
 export class RedisDO extends DurableObject<Env> {
   readonly meter: Meter | undefined;
   readonly store: Store;
@@ -55,6 +77,11 @@ export class RedisDO extends DurableObject<Env> {
       beforeReply: () => this.expiry.flush(),
     });
     ctx.blockConcurrencyWhile(() => this.expiry.load());
+  }
+
+  openSession() {
+    if (this.meter) this.meter.rpcSessions++;
+    return new RedisSession(this);
   }
 
   async #native(call: Call) {

@@ -1,4 +1,5 @@
 import router, { RedisDO } from "../src/worker";
+import { Redis } from "../sdk";
 export { RedisDO };
 
 type Env = {
@@ -20,6 +21,36 @@ export default {
     const db = stub();
     const cache = {ex: 240};
     switch (pathname.slice(5)) {
+      case "session": {
+        using redis = Redis.fromBinding(db);
+        const [ok, id, quota] = await Promise.all([
+          redis.set("id", "user"), redis.get("id"), redis.rateLimit("quota", {limit: 5, windowMs: 180_000}),
+        ]);
+        if (!id) throw new Error("Missing session key");
+        const user = await redis.getOrSet(id, () => ({name: "Ada"}), cache);
+        const hits = await redis.pipeline().get(id).get("quota").exec();
+        const counts = await redis.multi().incr("calls").incr("calls").exec();
+        return Response.json({ok, id, quota, user, hits, counts, stats: redis.stats});
+      }
+      case "session-reads": {
+        using redis = Redis.fromBinding(db);
+        const id = await redis.get("id");
+        if (!id) throw new Error("Missing session key");
+        const user = await redis.getOrSet(id, () => { throw new Error("Unexpected miss") });
+        const n = await redis.get<number>("calls");
+        return Response.json({user, n, stats: redis.stats});
+      }
+      case "session-parallel": {
+        using redis = Redis.fromBinding(db, {enableAutoPipelining: false});
+        const replies = await Promise.all(Array.from({length: 16}, () => redis.incr("parallel")));
+        return Response.json({replies, stats: redis.stats});
+      }
+      case "session-native": {
+        using session = await db.openSession();
+        const quota = await session.rateLimit("quota", {limit: 5, windowMs: 180_000});
+        const page = await session.getOrSet("session-native", async () => ({remaining: quota.remaining}), cache);
+        return Response.json(page);
+      }
       case "limit": return Response.json(await db.rateLimit("ip", {limit: 2, windowMs: 120_000}));
       case "burst": {
         const results = await Promise.all(Array.from({length: 24}, () =>

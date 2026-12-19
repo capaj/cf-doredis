@@ -1,15 +1,21 @@
 import { type Call, decodeFrame, deserialize, encodeCall, packet, RedisError, TransportError } from "./protocol";
+import { RpcChannel, type RedisBinding } from "./rpc";
 
-export type RedisConfig = {
-  url: string;
-  token: string;
-  db?: string;
-  transport?: "websocket" | "rest";
+export type BindingOptions = {
   enableAutoPipelining?: boolean;
   automaticDeserialization?: boolean;
   maxBatchSize?: number;
   timeoutMs?: number;
 };
+
+export type RedisConfig = BindingOptions & {
+  url: string;
+  token: string;
+  db?: string;
+  transport?: "websocket" | "rest";
+};
+
+export type BindingConfig = BindingOptions & { binding: RedisBinding };
 
 export type Prepared = Call & { bytes: Uint8Array<ArrayBuffer> };
 
@@ -38,7 +44,9 @@ function readBase64(v: unknown): unknown {
 export class Transport {
   readonly stats = { connections: 0, messages: 0, commands: 0 };
   readonly maxBytes: number;
-  readonly #url: URL;
+  readonly maxArguments: number;
+  readonly #rpc?: RpcChannel;
+  readonly #url?: URL;
   readonly #token: string;
   readonly #rest: boolean;
   readonly #timeout: number;
@@ -50,14 +58,20 @@ export class Transport {
   #outstandingBytes = 0;
   #outstandingCount = 0;
 
-  constructor(options: RedisConfig) {
-    this.#rest = options.transport === "rest";
+  constructor(options: RedisConfig | BindingConfig) {
+    this.#rest = !("binding" in options) && options.transport === "rest";
     this.#timeout = options.timeoutMs ?? 10000;
     this.#automatic = options.automaticDeserialization !== false;
-    this.#token = options.token;
+    this.#token = "token" in options ? options.token : "";
+    this.maxBytes = (this.#rest ? 1 : 2) * 1024 * 1024;
+    this.maxArguments = this.#rest || "binding" in options ? 8192 : Infinity;
+    if (!Number.isSafeInteger(this.#timeout) || this.#timeout < 1) throw new RangeError("Invalid timeoutMs");
+    if ("binding" in options) {
+      this.#rpc = new RpcChannel(options.binding, this.#abort, this.stats, this.#timeout);
+      return;
+    }
     const url = new URL(options.url);
     if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) throw new TypeError("Invalid protocol");
-    if (!Number.isSafeInteger(this.#timeout) || this.#timeout < 1) throw new RangeError("Invalid timeoutMs");
     const secure = url.protocol === "https:" || url.protocol === "wss:";
     url.protocol = this.#rest ? (secure ? "https:" : "http:") : (secure ? "wss:" : "ws:");
     const route = /^\/db\/([A-Za-z0-9._:-]{1,128})(?:\/connect|\/)?$/.exec(url.pathname);
@@ -68,10 +82,10 @@ export class Transport {
     url.pathname = this.#rest ? "/" : "/connect";
     if (db !== null) url.searchParams.set("db", db);
     this.#url = url;
-    this.maxBytes = (this.#rest ? 1 : 2) * 1024 * 1024;
   }
 
   prepare(call: Call): Prepared {
+    if (call.args.length > 8192) throw new RangeError("Too many Redis arguments");
     const bytes = encodeCall(call, this.#rest);
     if (bytes.length > this.maxBytes) throw new RangeError("Redis request exceeds transport limit");
     return { ...call, bytes };
@@ -79,7 +93,10 @@ export class Transport {
 
   async send(calls: Prepared[], transaction = false): Promise<unknown[]> {
     const count = calls.length;
-    const payload = packet(calls.map((call) => call.bytes), this.#rest, transaction);
+    if (transaction && calls.reduce((n, call) => n + call.args.length, 0) > this.maxArguments) {
+      throw new RangeError("Transaction exceeds transport argument limit");
+    }
+    const payload = packet(calls.map((call) => call.bytes), this.#rest, transaction && !this.#rpc);
     if (count > 1024 || payload.length > this.maxBytes) throw new RangeError("Batch exceeds transport limit");
     if (this.#outstandingBytes + payload.length > 32 * 1024 * 1024 || this.#outstandingCount + count > 8192) {
       throw new TransportError("Too many outstanding commands", false);
@@ -88,7 +105,9 @@ export class Transport {
     this.#outstandingCount += count;
     try {
       let results: unknown[];
-      if (this.#rest) {
+      if (this.#rpc) {
+        results = await this.#rpc.send(payload, count, transaction);
+      } else if (this.#rest) {
         const signal = this.#abort.signal;
         const request = this.#restTail.then(() =>
           this.#http(payload, count, transaction, calls.some((c) => c.binary), signal));
@@ -107,6 +126,7 @@ export class Transport {
   get signal() { return this.#abort.signal; }
 
   close(): void {
+    if (this.#rpc) return this.#rpc.close();
     this.#abort.abort(new TransportError("Redis client disconnected", false));
     this.#abort = new AbortController();
     this.#disconnect("Redis client disconnected");
@@ -126,7 +146,7 @@ export class Transport {
   #open(): WebSocket {
     const protocols = ["radish"];
     if (this.#token) protocols.push(authProtocol(this.#token));
-    const ws = new WebSocket(this.#url.toString(), protocols);
+    const ws = new WebSocket(this.#url!.toString(), protocols);
     this.#socket = ws;
     ws.binaryType = "arraybuffer";
     ws.addEventListener("open", () => {
@@ -199,7 +219,7 @@ export class Transport {
 
   async #http(body: Uint8Array<ArrayBuffer>, count: number, transaction: boolean, encoded: boolean, signal: AbortSignal) {
     if (signal.aborted) throw new TransportError("Redis client disconnected", false);
-    const url = new URL(this.#url);
+    const url = new URL(this.#url!);
     url.pathname = transaction ? "/multi-exec" : count > 1 ? "/pipeline" : "/";
     const abort = new AbortController();
     const cancel = () => abort.abort();

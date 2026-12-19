@@ -9,6 +9,9 @@ export class Meter {
   alarms = 0;
   messages = 0;
   connections = 0;
+  rpcSessions = 0;
+  rpcBatches = 0;
+  rpcCommands = 0;
   rest = 0;
   handlerMs = 0;
 

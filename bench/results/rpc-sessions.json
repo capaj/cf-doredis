@@ -1,0 +1,11 @@
+{
+  "measuredAt": "2026-12-19T10:31:49.096Z",
+  "target": "Cloudflare Workers + SQLite Durable Object",
+  "counts": {
+    "start": "2026-12-19T10:31:46.302Z",
+    "end": "2026-12-19T10:31:49.096Z",
+    "sessions": 32,
+    "batches": 512,
+    "commands": 512
+  }
+}
