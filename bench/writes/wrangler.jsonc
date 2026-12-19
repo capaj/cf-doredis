@@ -1,0 +1,13 @@
+{
+  "name": "cf-doredis-write-test",
+  "main": "app.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "placement": { "region": "aws:us-east-1" },
+  "vars": { "DOREDIS_METRICS": "1" },
+  "durable_objects": { "bindings": [{ "name": "DATABASE", "class_name": "WriteDB" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WriteDB"] }]
+}

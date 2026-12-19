@@ -295,6 +295,10 @@ export class Store {
   }
 
   putString(key: Uint8Array, value: Uint8Array, deadline: number | null, previous: KeyType): void {
+    if (previous === "string" && this.#metaRow(key)?.expire_at === deadline) {
+      this.meta.replaceValue(key, this.#position(key), value);
+      return;
+    }
     this.meta.upsert(
       key, this.#position(key), "type, val, expire_at", ["string", value, deadline],
       "type = 'string', val = excluded.val, card = NULL, expire_at = excluded.expire_at",

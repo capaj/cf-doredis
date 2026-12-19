@@ -97,10 +97,10 @@ beforeEach(() => {
 });
 
 describe("a failed write never destroys what it was replacing", () => {
-  test("SET keeps the old string when its insert fails", () => {
+  test("SET keeps the old string when its update fails", () => {
     run("SET", "k", "old");
 
-    sql.failOn(/INSERT INTO meta/);
+    sql.failOn(/UPDATE meta SET val/);
     expect(() => run("SET", "k", "replacement")).toThrow(StorageFailure);
     sql.repair();
 
@@ -166,7 +166,7 @@ describe("a failed write never destroys what it was replacing", () => {
     const logged = spyOn(console, "error").mockImplementation(() => {});
     run("SET", "k", "old");
 
-    sql.failOn(/INSERT INTO meta/);
+    sql.failOn(/UPDATE meta SET val/);
     const reply = dispatchOutsideTransaction(ctx, argv(["SET", "k", "replacement"]));
     sql.repair();
     logged.mockRestore();
@@ -183,7 +183,7 @@ describe("an enclosing transaction sees the failure it needs to roll back", () =
     expect(() =>
       transactionSync(() => {
         dispatch(ctx, argv(["SET", "sibling", "written"]));
-        sql.failOn(/INSERT INTO meta/);
+        sql.failOn(/UPDATE meta SET val/);
         dispatch(ctx, argv(["SET", "k", "replacement"]));
       }),
     ).toThrow(StorageFailure);

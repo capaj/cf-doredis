@@ -130,6 +130,8 @@ async function catalog(env: Env, userId: string, loadCatalog: () => Promise<stri
 
 The quota check and conditional catalog lookup use one [billable RPC session](https://developers.cloudflare.com/durable-objects/platform/pricing/#compute-billing). Each user has a fixed window starting with their first accepted call. The public catalog is shared. Include the tenant, user and relevant query parameters in cache keys for personalized responses. The [TypeScript SDK](sdk/README.md#native-rate-limits-and-cache-fills) also exposes both methods over WebSockets and REST. See [measured write counts](TECHNICAL.md#native-rate-limits-and-cache-fills).
 
+Await rate-limit decisions and writes you depend on. If a cache miss can safely happen again, [fill the cache in the background](sdk/README.md#background-cache-fills) with the calling Worker's `ctx.waitUntil()`.
+
 ## Add it to a Worker
 
 For manual setup, keep your application's entrypoint and export `RedisDO` as shown above. The example below uses the repository's `DATABASE` name and Wrangler's migration format. Choose the next unused migration tag and preserve any existing migrations. If your config uses `exports`, add `RedisDO` there with `type: "durable-object"` and `storage: "sqlite"` instead of adding a migration. The app decides which users may access each key and database. A binding can run destructive commands, so keep it inside trusted code.
@@ -174,7 +176,7 @@ New databases use `DOREDIS_META_LAYOUT=integer` by default. In a [deployed compa
 
 The setting only applies when a database is created. Existing cf-doredis databases keep their layout, even after `FLUSHDB`. To switch layouts, restore a verified export into a fresh database. There is no automatic conversion. The [paid 10 GB limit](https://developers.cloudflare.com/durable-objects/platform/limits/) covers the entire SQLite database, including keys, indexes and page overhead.
 
-A string can hold **8 MB (8,000,000 bytes)**. A plain `SET` still writes one row. The key and value together can occupy 8,388,352 bytes, reserving 256 bytes for SQLite metadata. Requests and replies each have an 8 MiB budget. Send large values individually and use RPC or WebSockets for binary data. See [SDK limits](sdk/README.md#payload-limits).
+A string can hold **8 MB (8,000,000 bytes)**. A new string without expiry costs one row write. The key and value together can occupy 8,388,352 bytes, reserving 256 bytes for SQLite metadata. Requests and replies each have an 8 MiB budget. Send large values individually and use RPC or WebSockets for binary data. See [SDK limits](sdk/README.md#payload-limits).
 
 ## Benchmarks
 
@@ -196,7 +198,7 @@ The rate-limit window already had the earliest expiry when the cache filled. An 
 
 **In both Ashburn runs, the second GET took 2 ms with cf-doredis and 5 ms with Upstash at the median.** First reads were close at 6–7 ms. Upstash had lower median latency for pipelines and writes with expiry.
 
-On 19 December 2026 we timed the current `Redis.fromBinding()` RPC client and the Upstash REST SDK inside the same deployed Worker. Each cell shows **p50 / p95 in milliseconds** across 128 pairs. The first GET opens the RPC session. The next GET reads a different key in the same request. Both GETs and SET EX use 256 B values. The eight GETs form one pipeline of 4 KiB values. The three linked GETs look up a session, then a user, then a profile.
+On 19 December 2026 we timed the v0.3.0 `Redis.fromBinding()` RPC client and the Upstash REST SDK inside the same deployed Worker. Each cell shows **p50 / p95 in milliseconds** across 128 pairs. The first GET opens the RPC session. The next GET reads a different key in the same request. Both GETs and SET EX use 256 B values. The eight GETs form one pipeline of 4 KiB values. The three linked GETs look up a session, then a user, then a profile.
 
 #### Both databases in Northern Virginia
 
@@ -221,6 +223,10 @@ We populated [two independent Durable Objects](bench/duel/regional.md). **From F
 | Frankfurt (FRA) | Upstash · N. Virginia (`us-east-1`) | 97 / 101 | 97 / 99 | 97 / 100 | 97 / 101 | 290 / 298 |
 
 All 4,096 pairs passed validation. Timings exclude the trip from the user to the Worker. The Workers and databases could already be warm. See [how we checked locations](bench/duel/README.md#how-placement-was-checked), the [raw samples and reproduction steps](bench/duel/README.md) and the full reports above for automatic pipelines, larger values and p99.
+
+### Write latency
+
+In a [separate Ashburn test](bench/writes/README.md), a raw SQLite update took 26 ms median and SET EX took 27 ms. Cloudflare waits for [storage confirmation](https://blog.cloudflare.com/sqlite-in-durable-objects/#fast-writes-with-output-gates) before releasing the reply. Eight independent SET EX calls took **186 ms sequentially and 28 ms together** with the SDK's default automatic batching. Use `await Promise.all(...)` on one client for independent calls, or `db.multi().exec()` for an atomic group.
 
 ### Current RPC client on local workerd
 

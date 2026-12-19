@@ -60,6 +60,22 @@ test("binding sessions open lazily and multiplex auto batches, pipelines and MUL
   expect(control.opens).toBe(2);
 });
 
+test("binary SET compares the full value, preserves the deadline and does not rewrite identical bytes", async () => {
+  const {client, sql, control} = fixture();
+  using db = client();
+  const key = new Uint8Array([0, 0xff]);
+  const value = new Uint8Array([0, 0xfe, 0xff, 0]);
+  await db.set(key, value, {ex: 120});
+  const before = sql.exec("SELECT total_changes() AS n").one().n;
+  expect(await db.set(key, value.slice(), {keepTtl: true})).toBe("OK");
+  expect(sql.exec("SELECT total_changes() AS n").one().n).toBe(before);
+  value[2] = 0xfe;
+  expect(await db.set(key, value, {keepTtl: true})).toBe("OK");
+  expect(await db.getBuffer(key)).toEqual(value);
+  expect(await db.pttl(key)).toBeGreaterThan(110_000);
+  expect(control.alarms).toBe(1);
+});
+
 test("Redis errors do not poison a session and EXEC aborts before any invalid transaction runs", async () => {
   const {client, control} = fixture();
   using db = client();

@@ -1117,12 +1117,21 @@ describe("cold index priming", () => {
 });
 
 describe("atomic changes and watches", () => {
+  test("SET invalidates WATCH even when the value and deadline are identical", async () => {
+    const world = new Fixture();
+    const watcher = world.connect(), writer = world.connect();
+    await world.send(writer, req("SET", "k", "same", "EX", "120"));
+    await world.send(watcher, req("WATCH", "k"), req("MULTI"), req("GET", "k"));
+    expect(await world.send(writer, req("SET", "k", "same", "KEEPTTL"))).toBe("+OK\r\n");
+    expect(await world.send(watcher, req("EXEC"))).toBe("*-1\r\n");
+  });
+
   test("a failed MSET cannot reserve a collision slot or damage its neighbor", async () => {
     const world = new Fixture();
     const peer = world.connect();
     const a = "user:162383", b = "user:379598";
     await world.send(peer, req("SET", a, "old"));
-    world.sql.interrupt(/INSERT INTO meta/, 1);
+    world.sql.interrupt(/UPDATE meta SET val/);
     expect(await quietly(() => world.send(peer, req("MSET", b, "lost", a, "new"))))
       .toBe("-ERR internal error\r\n");
     world.sql.recover();

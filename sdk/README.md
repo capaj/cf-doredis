@@ -70,6 +70,33 @@ The counter is a Redis string with a TTL. `GET`, `PTTL` and `DEL` inspect and re
 
 The SDK manages `CACHE.FILL` internally. It is disallowed in MULTI. None of the three commands requires Lua.
 
+## Background cache fills
+
+Await `rateLimit()`, locks, session changes and any write whose result determines the response. For independent writes, submit them together on one client to [share the wait for storage confirmation](../bench/writes/README.md). Use `multi().exec()` when they must be atomic.
+
+For replaceable data, the calling Worker can return an origin response while the cache write finishes. Pass a versioned key and keep the client inside the background task. Leaving an outer `using` scope would close the session while the write is pending.
+
+```ts
+import { Redis, type RedisDO } from "cf-doredis"
+
+async function fill(database: DurableObjectNamespace<RedisDO>, key: string, value: string) {
+  using db = Redis.fromBinding(database.getByName("shop"))
+  await db.set(key, value, { ex: 300, nx: true })
+}
+
+function respond(ctx: ExecutionContext, database: DurableObjectNamespace<RedisDO>,
+                 version: string, catalog: string) {
+  ctx.waitUntil(fill(database, "catalog:" + version, catalog).catch(() => {
+    console.error("Catalog cache fill failed")
+  }))
+  return new Response(catalog)
+}
+```
+
+The response confirms only that the application had the catalog. Another request can miss while the write is pending. `NX` protects a value already present at write time. It cannot prevent an old fill from recreating a deleted key, so change the version on invalidation. Use awaited `getOrSet()` when concurrent misses need to share a loader.
+
+Cloudflare [allows HTTP background tasks up to 30 seconds](https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil) after the response or disconnect, shared across calls. A failure or cancellation can leave the cache empty. This pattern still pays for the write.
+
 ## Optional network client
 
 Run the [optional bridge](../README.md#optional-redis-bridge) and import its network client. It uses standard WebSocket, fetch and typed array APIs. Keep tokens on trusted application servers. Use HTTPS or WSS outside loopback and redact authorization and WebSocket subprotocol headers from logs.

@@ -34,6 +34,11 @@ export class MetaTable {
     return this.sql.exec<T>(`${query} WHERE ${BUCKET} AND key = ?${limit}`, ...args, hash, hash, key);
   }
 
+  replaceValue(key: Uint8Array, position: Position | undefined, value: Uint8Array) {
+    const id = position ? `id = ${ID} AND ` : "";
+    this.sql.exec(`UPDATE meta SET val = ? WHERE ${id}key = ? AND val IS NOT ?1`, value, ...(position ?? []), key);
+  }
+
   locate(key: Uint8Array): { row: MetaRow | null; position?: Position } {
     if (!this.integer) {
       return { row: this.byKey<MetaRow>("SELECT type, expire_at FROM meta", key).toArray()[0] ?? null };

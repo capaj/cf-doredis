@@ -6,6 +6,8 @@ Run from the root of a Git checkout. Local benchmarks require no cloud credentia
 
 For **cf-doredis RPC versus Upstash REST from deployed Cloudflare Workers**, start with the [Ashburn and Frankfurt benchmark](duel/README.md). It records Worker execution, the Durable Object location and the Upstash serving and primary regions for [shared](duel/results.md) and [regional](duel/regional.md) databases. The [earlier six-location benchmark](worker/README.md) covers the bridge.
 
+The [Ashburn write benchmark](writes/README.md) compares raw SQLite, storage confirmation, SET EX, automatic batching and transactions on the same object. It separately measures HTTP response latency with an awaited or background cache fill.
+
 The [same-app benchmark](embedded/README.md) compares two deployed Workers calling one shared cf-doredis object. It isolates the effect of packaging, public REST, direct bindings and moving dependent reads into a single method.
 
 The [D1 read replication benchmark](d1/README.md) compares the local cf-doredis binding with D1 sessions from Ashburn and Frankfurt. [Timing tables](d1/results.md) include the database region, colo and primary or replica status reported for each group of queries.

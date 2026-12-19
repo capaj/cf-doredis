@@ -162,6 +162,31 @@ describe("expiry deadline range", () => {
   });
 });
 
+for (const layout of ["integer", "blob"] as const) {
+  test(`${layout} skips identical SETs but still refreshes and clears deadlines`, () => {
+    sql = new FakeSqlStorage();
+    store = new Store(sql, () => clock, layout);
+    const changes = () => sql.exec("SELECT total_changes() AS n").one().n;
+    expect(r("SET", "k", "v")).toBe("OK");
+    const before = changes();
+    expect(r("SET", "k", "v", "XX", "GET")).toBe("v");
+    expect(changes()).toBe(before);
+    expect(r("SET", "k", "v", "PX", 100)).toBe("OK");
+    clock += 50;
+    const timed = changes();
+    expect(r("SET", "k", "v", "KEEPTTL")).toBe("OK");
+    expect(r("SET", "k", "v", "PXAT", clock + 50)).toBe("OK");
+    expect(changes()).toBe(timed);
+    expect(r("SET", "k", "new", "GET", "KEEPTTL")).toBe("v");
+    expect(r("GET", "k")).toBe("new");
+    expect(r("PTTL", "k")).toBe(50);
+    expect(r("SET", "k", "new", "PX", 100)).toBe("OK");
+    expect(r("PTTL", "k")).toBe(100);
+    expect(r("SET", "k", "new")).toBe("OK");
+    expect(r("PTTL", "k")).toBe(-1);
+  });
+}
+
 describe("integer primary key storage", () => {
   const a = "user:162383";
   const b = "user:379598";

@@ -42,6 +42,12 @@ Nine warm runs per configuration alternated order on the same host. The interval
 
 The [isolated check](bench/results/rpc-sessions.json) validated 512 individual increment replies across 32 separate Worker invocations. [Cloudflare's session pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/#compute-billing) implies 32 request units before allowances for that check. The [namespace query](bench/results/analytics-rpc-sessions.json) returned no samples for the isolated minute, so the billing estimate relies on the documented rule and the observed opening counts. Keeping a session open can incur duration charges. SQL rows, alarm invocations, schedule writes and application costs still apply. See [reproduction steps](bench/README.md#native-rate-limit-and-cache-probe).
 
+## Write acknowledgement
+
+The [Ashburn write probe](bench/writes/README.md) measured a 21 ms median wait inside `storage.sync()` in a 27 ms diagnostic update. Production SQL relies on Cloudflare's [output gate](https://blog.cloudflare.com/sqlite-in-durable-objects/#fast-writes-with-output-gates). Neither `sql.exec()` nor `transactionSync()` exposes the [key-value API's `allowUnconfirmed` option](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/). A separate HTTP experiment let the Worker return the origin value before confirmation. See [background cache fills](sdk/README.md#background-cache-fills) for its failure and ordering tradeoffs.
+
+When a live string keeps its exact deadline, including no expiry, [the store](src/store.ts) updates only the value. The SQL predicate compares the BLOB against the same bound parameter and skips identical bytes. This keeps the partial expiry index untouched. Redis replies and WATCH invalidation still follow the logical SET. A different deadline takes the existing full upsert path. The tiered store retains its own implementation.
+
 ## Native rate limits and cache fills
 
 The [binding](src/do.ts), WebSocket and REST paths execute the same [string commands](src/commands/string.ts) against the same keys. Each fixed-window check runs in one synchronous SQLite transaction. Starting a window stores its deadline alongside the counter. Subsequent admissions update only the value. Denials perform no mutation. A ready-value cache insertion also fits in one transaction. See the [API guide](sdk/README.md#native-rate-limits-and-cache-fills) for units and failure behavior.
