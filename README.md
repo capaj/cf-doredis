@@ -29,7 +29,17 @@ export default {
 } satisfies ExportedHandler<Env>
 ```
 
-Run `npx wrangler dev` and request the route twice to see the counter advance. Each call to `getByName("main")` selects the same database in this namespace. A different name selects a separate database. Your app controls access. Initialization does not deploy anything or open a Redis endpoint.
+Run `npx wrangler dev` and request the route twice to see the counter advance. Wrangler uses [local storage by default](https://developers.cloudflare.com/workers/local-development/bindings-per-env/), separate from your deployed data. Your app controls access. Initialization does not deploy anything or open a Redis endpoint.
+
+### How long does the database live?
+
+**The database survives requests, idle time and normal Worker redeploys.** Suppose Friday's last request returns 42 for `visits`. You deploy a code update on Saturday. If nobody visits over the weekend, Monday's first request returns 43.
+
+A Durable Object runs code on demand and has its own persistent storage. When you first deploy `RedisDO`, Cloudflare gives your Worker a *namespace* for its named databases. The `env.REDIS` binding points to that namespace. Within that namespace, `getByName("main")` always selects the same SQLite database. `getByName("other")` selects a separate one.
+
+- **When the handler returns**, `using db` closes the client session. The counter stays in SQLite.
+- **When traffic stops**, Cloudflare can [unload the object from memory](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/). It restarts on demand with the same data. A key set with `{ ex: 60 }` still expires after a minute.
+- **When you redeploy**, the same `RedisDO` namespace and database name still point to your data. [Deleting the Durable Object class](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/) permanently removes every database in its namespace.
 
 ### Init options
 
