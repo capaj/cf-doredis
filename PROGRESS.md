@@ -138,3 +138,7 @@ Reproduce with the [quick start](README.md) and [benchmark guide](bench/README.m
 ## 2026-12-19 · Database lifetime
 
 - Added [a lifecycle explanation](README.md#how-long-does-the-database-live) to the quickstart. It follows the visits counter across requests, idle time and a code deploy. Checked Cloudflare's lifecycle and namespace documentation and ran `bun test/embedded-workerd.ts` to verify local SQLite persistence across restarts. No runtime changes.
+
+## 2026-12-19 · Durable Object placement
+
+- Added [a placement guide](README.md#where-does-the-database-run) covering first access, colocation, cross-region latency and independent databases. Linked the existing Frankfurt placement tests and verified Cloudflare's placement rules. The `weur` hint in the quickstart passed strict TypeScript checks with Cloudflare Worker types. No runtime or deployment changes.

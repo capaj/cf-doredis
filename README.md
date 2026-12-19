@@ -41,6 +41,22 @@ A Durable Object runs code on demand and has its own persistent storage. When yo
 - **When traffic stops**, Cloudflare can [unload the object from memory](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/). It restarts on demand with the same data. A key set with `{ ex: 60 }` still expires after a minute.
 - **When you redeploy**, the same `RedisDO` namespace and database name still point to your data. [Deleting the Durable Object class](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/) permanently removes every database in its namespace.
 
+### Where does the database run?
+
+**Each named database runs in one Cloudflare location.** By default, [your Worker runs near each visitor](https://developers.cloudflare.com/workers/configuration/placement/). Cloudflare picks a location for `main` on first use, usually near the Worker making that first call. A setup script that populates the database before the first visitor arrives can influence this choice.
+
+The Worker and database are *colocated* when they run in the same data center. Embedding cf-doredis doesn't guarantee that. In [our placement tests](bench/duel/README.md#how-placement-was-checked), a Worker in Frankfurt created three databases. Two reported Amsterdam and one reported Frankfurt.
+
+Once Cloudflare places `main` in Frankfurt, for example, a Worker in Virginia still sends every read and write to Frankfurt. That extra round trip adds latency. Using different names for different regions creates independent databases. cf-doredis doesn't sync them.
+
+If most of your traffic comes from Western Europe, you can [suggest that region](https://developers.cloudflare.com/durable-objects/reference/data-location/#provide-a-location-hint) in the example above.
+
+```ts
+using db = Redis.fromBinding(env.REDIS.getByName("main", { locationHint: "weur" }))
+```
+
+Cloudflare considers the hint only on first access. It can't guarantee a specific location or move an existing database.
+
 ### Init options
 
 ```sh
