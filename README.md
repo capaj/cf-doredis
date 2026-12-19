@@ -90,6 +90,8 @@ New databases use `RADISH_META_LAYOUT=integer` by default. In a [deployed compar
 
 The setting only applies when a database is created. Existing cf-radish databases keep their layout, even after `FLUSHDB`. To switch layouts, restore a verified export into a fresh database. There is no automatic conversion. The [paid 10 GB limit](https://developers.cloudflare.com/durable-objects/platform/limits/) covers the entire SQLite database, including keys, indexes and page overhead.
 
+A string can hold **8 MB (8,000,000 bytes)**. A plain `SET` still writes one row. The key and value together can occupy 8,388,352 bytes, reserving 256 bytes for SQLite metadata. Requests and replies each have an 8 MiB budget. Send large values individually and use RPC or WebSockets for binary data. See [SDK limits](sdk/README.md#payload-limits).
+
 ## Verify
 
 ```sh

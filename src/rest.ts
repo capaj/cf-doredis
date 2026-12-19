@@ -1,9 +1,9 @@
+import { MAX_REQUEST_BYTES } from "../sdk/limits";
 import { formatDouble } from "./dtoa";
 import { encodeReply } from "./resp";
 import { concatBytes, MAX_QUEUED_COMMANDS, type SessionExecutor } from "./session";
 import { encodeUtf8, type Command, type Reply } from "./types";
 
-const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_ARGUMENTS = 8192;
 const headers = { "cache-control": "no-store" };
 const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -15,8 +15,8 @@ class BadRequest extends Error {
 }
 
 async function bodyBytes(request: Request): Promise<Uint8Array> {
-  const sizeError = new BadRequest("Request exceeds 1 MiB", 413);
-  if (Number(request.headers.get("content-length")) > MAX_BODY_BYTES) throw sizeError;
+  const sizeError = new BadRequest("Request exceeds 8 MiB", 413);
+  if (Number(request.headers.get("content-length")) > MAX_REQUEST_BYTES) throw sizeError;
   if (!request.body) return new Uint8Array();
   const reader = request.body.getReader();
   const parts: Uint8Array[] = [];
@@ -25,7 +25,7 @@ async function bodyBytes(request: Request): Promise<Uint8Array> {
     const { done, value } = await reader.read();
     if (done) return concatBytes(parts);
     size += value.byteLength;
-    if (size > MAX_BODY_BYTES) {
+    if (size > MAX_REQUEST_BYTES) {
       await reader.cancel();
       throw sizeError;
     }

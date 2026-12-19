@@ -1,4 +1,4 @@
-import { TABLE_META, TABLE_STRING, TYPE_TABLE, type SqlValue } from "../schema";
+import { MAX_ROW_PAYLOAD_BYTES, TABLE_META, TABLE_STRING, TYPE_TABLE, type SqlValue } from "../schema";
 import { asBytes } from "../store";
 import { MAX_RESPONSE_BYTES } from "../resp";
 import { MAX_DEADLINE_MS } from "../expiry";
@@ -56,6 +56,11 @@ export const rejectOversizedValue = (length: number): void => {
   if (length > PROTO_MAX_BULK_LEN) fail(STRING_TOO_LONG);
 };
 
+export const checkStringSize = (key: Uint8Array, length: number): void => {
+  rejectOversizedValue(length);
+  if (key.length + length > MAX_ROW_PAYLOAD_BYTES) fail(error("ERR key and value exceed SQLite row limit"));
+};
+
 interface LiveStringRow {
   readonly type: string;
   readonly expire_at: number | null;
@@ -83,11 +88,6 @@ const readStringOrNilOnWrongType = (ctx: Ctx, key: Uint8Array): Uint8Array | nul
 
 type TtlDisposition = "keep" | "discard";
 
-const replaceStringRow = (ctx: Ctx, key: Uint8Array, value: Uint8Array): void => {
-  rejectOversizedValue(value.length);
-  ctx.sql.exec(`INSERT INTO ${TABLE_STRING} (key, val) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET val = excluded.val`, key, value);
-};
-
 const dropRowsOfOtherTypes = (ctx: Ctx, key: Uint8Array, previous: KeyType): void => {
   if (previous !== "none" && previous !== "string") {
     ctx.sql.exec(`DELETE FROM ${TYPE_TABLE[previous]} WHERE key = ?`, key);
@@ -101,8 +101,8 @@ const becomeString = (
   ttl: TtlDisposition,
   deadline: number | null = null,
 ): void => {
+  checkStringSize(key, value.length);
   const previous = ctx.store.typeOf(key);
-  rejectOversizedValue(value.length);
   if (deadline !== null && deadline <= ctx.now) {
     ctx.store.drop(key);
     return;
@@ -111,7 +111,7 @@ const becomeString = (
     ctx.store.putString(key, value, ttl === "keep" ? ctx.store.deadlineOf(key) : deadline, previous);
     return;
   }
-  replaceStringRow(ctx, key, value);
+  ctx.sql.exec(`INSERT INTO ${TABLE_STRING} (key, val) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET val = excluded.val`, key, value);
   dropRowsOfOtherTypes(ctx, key, previous);
   ctx.store.track(key, "string");
   if (deadline !== null) ctx.store.expireAt(key, deadline);
@@ -123,7 +123,7 @@ const setDiscardingTtl = (ctx: Ctx, key: Uint8Array, value: Uint8Array): void =>
 };
 
 const editInPlace = (ctx: Ctx, key: Uint8Array, value: Uint8Array): void => {
-  rejectOversizedValue(value.length);
+  checkStringSize(key, value.length);
   if (ctx.store.tiered) ctx.sql.exec(`UPDATE ${TABLE_STRING} SET val = ? WHERE key = ?`, value, key);
   else ctx.store.meta.byKey("UPDATE meta SET val = ?", key, value);
 };
@@ -237,7 +237,7 @@ const applySet = (
   onOk: Reply,
   onAbort: Reply,
 ): Reply => {
-  rejectOversizedValue(value.length);
+  checkStringSize(key, value.length);
   const deadline = absoluteDeadline(opts, command, ctx.now);
   const previous = opts.get ? readString(ctx, key) : null;
   const previousReply = previous === null ? NULL : bulk(previous);
@@ -292,7 +292,7 @@ const setexGeneric = (
 
 const getset: CommandSpec["handler"] = (ctx, argv) => {
   const key = argv[1] as Uint8Array;
-  rejectOversizedValue((argv[2] as Uint8Array).length);
+  checkStringSize(key, argv[2]!.length);
   const previous = readString(ctx, key);
   setDiscardingTtl(ctx, key, argv[2] as Uint8Array);
   return previous === null ? NULL : bulk(previous);
@@ -339,7 +339,7 @@ const msetGeneric = (ctx: Ctx, argv: Command, nx: boolean): Reply => {
   if (argv.length % 2 === 0) return wrongArity(nx ? "msetnx" : "mset");
 
   for (let j = 2; j < argv.length; j += 2) {
-    rejectOversizedValue((argv[j] as Uint8Array).length);
+    checkStringSize(argv[j - 1]!, argv[j]!.length);
   }
   if (nx) {
     for (let j = 1; j < argv.length; j += 2) {
@@ -358,7 +358,7 @@ const append: CommandSpec["handler"] = (ctx, argv) => {
   const head = readString(ctx, key);
 
   const total = (head?.length ?? 0) + tail.length;
-  rejectOversizedValue(total);
+  checkStringSize(key, total);
   mutate(ctx, key, head !== null, head === null ? tail : concat(head, tail));
   return integer(total);
 };
@@ -395,7 +395,7 @@ const setrange: CommandSpec["handler"] = (ctx, argv) => {
   const current = readString(ctx, key);
   if (patch.length === 0) return integer(current?.length ?? 0);
 
-  rejectOversizedValue(offset + patch.length);
+  checkStringSize(key, offset + patch.length);
   const size = Math.max(current?.length ?? 0, offset + patch.length);
   const out = new Uint8Array(size);
   if (current !== null) out.set(current);

@@ -1,3 +1,5 @@
+import { MAX_BULK_BYTES } from "./limits";
+
 export class RedisError extends Error {
   override readonly name = "RedisError";
 }
@@ -46,12 +48,21 @@ export function encodeCall(call: Call, rest: boolean): Uint8Array<ArrayBuffer> {
     if (call.args.some(ArrayBuffer.isView)) {
       throw new TypeError("Use WebSocket transport for binary arguments");
     }
-    return encoded(JSON.stringify(call.args.map(stringify)));
+    const args = call.args.map(stringify);
+    for (const arg of args) {
+      if (arg.length * 3 > MAX_BULK_BYTES && encoded(arg).length > MAX_BULK_BYTES) {
+        throw new RangeError("Redis argument exceeds 8 MB transport limit");
+      }
+    }
+    return encoded(JSON.stringify(args));
   }
 
   const args = call.args.map((v) => v instanceof Uint8Array ? v : encoded(stringify(v)));
   let size = 3 + String(args.length).length;
-  for (const arg of args) size += 5 + String(arg.length).length + arg.length;
+  for (const arg of args) {
+    if (arg.length > MAX_BULK_BYTES) throw new RangeError("Redis argument exceeds 8 MB transport limit");
+    size += 5 + String(arg.length).length + arg.length;
+  }
   const bytes = new Uint8Array(size);
   let at = encoder.encodeInto(`*${args.length}\r\n`, bytes).written;
   for (const arg of args) {

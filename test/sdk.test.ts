@@ -229,15 +229,15 @@ for (const transport of ["websocket", "rest"] as const) {
 
   test(`${transport} splits large auto batches and explicit pipelines without reordering`, async () => {
     const redis = fixture().client({ transport });
-    const value = "x".repeat(65536);
+    const value = "x".repeat(256 * 1024);
     const responses = await Promise.all(Array.from({ length: 33 }, (_, i) => redis.set("key", value + i)));
     expect(responses).toEqual(Array(33).fill("OK"));
-    expect(redis.stats.messages).toBe(transport === "rest" ? 3 : 2);
+    expect(redis.stats.messages).toBe(2);
     const p = redis.pipeline();
     for (let i = 0; i < 33; i++) p.set("key", value + i);
     p.get("key");
     expect((await p.exec()).at(-1)).toBe(value + "32");
-    expect(redis.stats.messages).toBe(transport === "rest" ? 6 : 4);
+    expect(redis.stats.messages).toBe(4);
   });
 }
 
@@ -506,7 +506,9 @@ test("malformed REST input and response negotiation fail before mutation", async
   ]) {
     expect((await rest("/set/k/bad", { headers })).status).toBe(400);
   }
-  expect((await rest("/set/k", { method: "POST", body: "x".repeat(1024 * 1024 + 1) })).status).toBe(413);
+  const invalidBatch = JSON.stringify([["SET","k","prefix"],["SET","v","é".repeat(4_000_001)]]);
+  expect((await rest("/pipeline", {method: "POST", body: invalidBatch})).status).toBe(400);
+  expect((await rest("/set/k", { method: "POST", body: "x".repeat(8 * 1024 * 1024 + 1) })).status).toBe(413);
   expect((await rest("/get/k", { method: "DELETE" })).status).toBe(405);
   expect(await (await rest("/get/k")).json()).toEqual({ result: null });
 });

@@ -1,7 +1,8 @@
-import { TABLE_META, TYPE_TABLE, type SqlValue } from "../schema";
+import { checkStringSize } from "./string";
+import { MAX_ROW_PAYLOAD_BYTES, TABLE_META, TYPE_TABLE, type SqlValue } from "../schema";
 import { SCAN_CURSOR_EXPIRED, asBytes, matchGlob } from "../store";
 import { MAX_DEADLINE_MS } from "../expiry";
-import { NO_SUCH_KEY, SYNTAX, invalidExpire } from "../errors";
+import { PROTO_MAX_BULK_LEN, NO_SUCH_KEY, SYNTAX, invalidExpire } from "../errors";
 import {
   type Command,
   type KeyType,
@@ -156,6 +157,14 @@ const randomkey: CommandSpec["handler"] = (ctx) => {
   return row === undefined ? NULL : bulk(asBytes(row.key));
 };
 
+const checkDestination = (ctx: Ctx, from: Uint8Array, to: Uint8Array, type: KeyType) => {
+  if (type !== "string" || to.length <= MAX_ROW_PAYLOAD_BYTES - PROTO_MAX_BULK_LEN) return;
+  const length = ctx.store.tiered
+    ? ctx.sql.exec<{ n: number }>("SELECT length(val) AS n FROM str WHERE key = ?", from).one().n
+    : ctx.store.meta.byKey<{ n: number }>("SELECT length(val) AS n FROM meta", from).one().n;
+  checkStringSize(to, length);
+};
+
 const moveKey = (
   ctx: Ctx,
   from: Uint8Array,
@@ -184,6 +193,7 @@ const renameGeneric = (ctx: Ctx, argv: Command, nx: boolean): Reply => {
   if (sameBytes(from, to)) return nx ? integer(0) : OK;
   if (nx && ctx.store.typeOf(to) !== "none") return integer(0);
 
+  checkDestination(ctx, from, to, type);
   moveKey(ctx, from, to, type, deadlineOf(ctx, from));
   return nx ? integer(1) : OK;
 };
@@ -208,10 +218,10 @@ const copy: CommandSpec["handler"] = (ctx, argv) => {
   if (type === "none") return integer(0);
 
   const deadline = deadlineOf(ctx, from);
-  if (ctx.store.typeOf(to) !== "none") {
-    if (!replace) return integer(0);
-    ctx.store.drop(to);
-  }
+  const exists = ctx.store.typeOf(to) !== "none";
+  if (exists && !replace) return integer(0);
+  checkDestination(ctx, from, to, type);
+  if (exists) ctx.store.drop(to);
 
   if (!ctx.store.tiered && type === "string") {
     ctx.store.transferMeta(from, to, true);

@@ -1,3 +1,4 @@
+import { MAX_BULK_BYTES } from "../sdk/limits";
 import { type Reply, encodeUtf8, error } from "./types";
 
 export const WRONGTYPE = error("WRONGTYPE Operation against a key holding the wrong kind of value");
@@ -17,7 +18,7 @@ export const INVALID_ARGCOUNT_FOR_COMMAND = error(
   "ERR Invalid number of arguments specified for command",
 );
 export const STRING_TOO_LONG = error("ERR string exceeds maximum allowed size (proto-max-bulk-len)");
-export const PROTO_MAX_BULK_LEN = 1024 * 1024;
+export const PROTO_MAX_BULK_LEN = MAX_BULK_BYTES;
 export const GLOB_PATTERN_TOO_LONG = error("ERR pattern exceeds the maximum supported length");
 
 export type Diagnostic = string | Uint8Array;

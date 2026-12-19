@@ -1,3 +1,4 @@
+import { MAX_REQUEST_BYTES } from "../sdk/limits";
 import { DurableObject, RpcTarget } from "cloudflare:workers";
 import { executeBatch } from "./rpc";
 import { Store } from "./store";
@@ -146,8 +147,8 @@ export class RedisDO extends DurableObject<Env> {
     const start = Date.now();
     if (this.meter) this.meter.messages++;
     const bytes = typeof message === "string" ? encodeUtf8(message) : new Uint8Array(message);
-    if (bytes.length > 2 * 1024 * 1024) {
-      peer.close(1009, "Frame exceeds 2 MiB");
+    if (bytes.length > MAX_REQUEST_BYTES) {
+      peer.close(1009, "Frame exceeds 8 MiB");
       return;
     }
     await this.executor.message(peer, bytes, start);

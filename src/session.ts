@@ -9,7 +9,7 @@ import {
   satisfiesArity,
 } from "./commands";
 import type { ConnState } from "./commands/spec";
-import { TABLE_INTERNAL_COUNTERS, TABLE_META, TIER_COLD, type SqlStorage } from "./schema";
+import { MAX_ROW_PAYLOAD_BYTES, TABLE_INTERNAL_COUNTERS, TABLE_META, TIER_COLD, type SqlStorage } from "./schema";
 import { asBytes, byteKey, type Store } from "./store";
 import type { ColdBucket } from "./tier/bucket";
 import {
@@ -23,7 +23,7 @@ import {
   type TierPass,
   type TierPolicy,
 } from "./tier/engine";
-import { describeBytes, unknownCommand, wrongArity } from "./errors";
+import { describeBytes, PROTO_MAX_BULK_LEN, STRING_TOO_LONG, unknownCommand, wrongArity } from "./errors";
 import {
   type Command,
   type Reply,
@@ -42,7 +42,7 @@ import {
 
 export const MAX_QUEUED_COMMANDS = 1024;
 export const MAX_QUEUED_BYTES = 512 * 1024;
-export const MAX_PENDING_INPUT_BYTES = 1024 * 1024;
+export const MAX_PENDING_INPUT_BYTES = MAX_ROW_PAYLOAD_BYTES;
 export const MAX_SUBSCRIPTIONS = 1024;
 export const MAX_SUBSCRIPTION_BYTES = 64 * 1024;
 export const MAX_INLINE_ATTACHMENT_BYTES = 12 * 1024;
@@ -646,6 +646,7 @@ export class SessionExecutor {
     if (this.#tier !== null) return error("ERR REST requires local storage");
     for (const argv of commands) {
       if (!argv[0]) return EMPTY_COMMAND;
+      if (argv.some(arg => arg.length > PROTO_MAX_BULK_LEN)) return STRING_TOO_LONG;
       const name = decodeUtf8(argv[0]).toLowerCase();
       if ((CONNECTION_COMMANDS.has(name) && name !== "publish") ||
           ["auth", "hello", "client", "select"].includes(name)) {
@@ -711,10 +712,11 @@ export class SessionExecutor {
       if (session.closing) break;
     }
 
-    let pending: Bytes = NO_BYTES;
     if (fatal === null && !session.closing) {
-      pending = session.decoder.remaining();
-      if (pending.byteLength > MAX_PENDING_INPUT_BYTES) fatal = INPUT_BUDGET_EXCEEDED;
+      const pending = session.decoder.remaining();
+      if (pending.byteLength > MAX_PENDING_INPUT_BYTES || !this.#persist(peer, session, pending)) {
+        fatal = INPUT_BUDGET_EXCEEDED;
+      }
     }
 
     if (fatal !== null) {
@@ -722,7 +724,6 @@ export class SessionExecutor {
       session.closing = true;
     }
 
-    if (!session.closing) this.#persist(peer, session, pending);
     const scheduled = this.#host.beforeReply?.();
     if (scheduled) await scheduled;
     if (out.length > 0 && !this.#deliver(peer, session, concatBytes(out))) return;
@@ -1222,22 +1223,24 @@ export class SessionExecutor {
     }
   }
 
-  #persist(peer: Peer, session: Session, pending: Bytes = NO_BYTES): void {
+  #persist(peer: Peer, session: Session, pending: Bytes = NO_BYTES): boolean {
     this.#sessions.set(peer, session);
     const snapshot = session.snapshot(pending);
 
+    if (snapshot.length > MAX_ROW_PAYLOAD_BYTES) return false;
     if (snapshot.length <= MAX_INLINE_ATTACHMENT_BYTES) {
       if (session.spilled) {
         this.#clearSpill(session.conn.id);
         session.spilled = false;
       }
       peer.serializeAttachment({ v: ATTACHMENT_FORMAT, i: session.conn.id, s: snapshot });
-      return;
+      return true;
     }
 
     this.#writeSpill(session.conn.id, snapshot);
     session.spilled = true;
     peer.serializeAttachment({ v: ATTACHMENT_FORMAT, i: session.conn.id, s: null });
+    return true;
   }
 
   #forget(peer: Peer, session: Session): void {

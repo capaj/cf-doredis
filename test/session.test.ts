@@ -1192,3 +1192,15 @@ describe("atomic changes and watches", () => {
     expect(await world.send(p,req("HMGET","h",...repeated))).toBe("-ERR HMGET exceeds 8 MiB\r\n");
   });
 });
+
+test("an 8 MB SET can resume from a spilled partial command after hibernation", async () => {
+  const world = new Fixture();
+  const peer = world.connect();
+  const frame = req("SET", "big", new Uint8Array(8_000_000).fill(255));
+  expect(await world.send(peer, frame.subarray(0, -3))).toBe("");
+  expect(peer.attachment()?.s).toBeNull();
+  world.hibernate();
+  expect(await world.send(peer, frame.subarray(-3))).toBe("+OK\r\n");
+  expect(await world.send(peer, req("STRLEN", "big"))).toBe(":8000000\r\n");
+  expect(peer.attachment()?.s).toBeInstanceOf(Uint8Array);
+});

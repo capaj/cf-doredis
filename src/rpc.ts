@@ -1,3 +1,4 @@
+import { MAX_REQUEST_BYTES } from "../sdk/limits";
 import { encodeReply, ProtocolError, RequestDecoder } from "./resp";
 import { MAX_QUEUED_COMMANDS, type SessionExecutor } from "./session";
 import type { Expiry } from "./expiry";
@@ -9,8 +10,8 @@ export async function executeBatch(
   payload: Uint8Array,
   transaction: boolean,
 ) {
-  if (!(payload instanceof Uint8Array) || payload.length > 2 * 1024 * 1024 || typeof transaction !== "boolean") {
-    return encodeReply(error("ERR invalid RPC batch or payload exceeds 2 MiB"), 2);
+  if (!(payload instanceof Uint8Array) || payload.length > MAX_REQUEST_BYTES || typeof transaction !== "boolean") {
+    return encodeReply(error("ERR invalid RPC batch or payload exceeds 8 MiB"), 2);
   }
   const decoder = new RequestDecoder();
   decoder.push(payload);

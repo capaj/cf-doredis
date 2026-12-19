@@ -99,7 +99,7 @@ test("oversized and truncated RPC batches never execute a valid prefix", async (
   const {client, run} = fixture();
   const write = command("INCR", "n");
   for (const payload of [
-    new Uint8Array(), new Uint8Array(2 * 1024 * 1024 + 1),
+    new Uint8Array(), new Uint8Array(8 * 1024 * 1024 + 1),
     packet([write, encodeUtf8("*1\r\n$4\r\nPI").slice()], false, false),
     packet([write, encodeUtf8("*1\r\n:2\r\n").slice()], false, false),
     packet(Array(1025).fill(write), false, false),
@@ -111,7 +111,7 @@ test("oversized and truncated RPC batches never execute a valid prefix", async (
   using db = client();
   expect(await db.get("n")).toBeNull();
   await expect(db.command(["SUBSCRIBE", "c"])).rejects.toThrow("single Redis command");
-  await expect(db.set("x", new Uint8Array(2 * 1024 * 1024))).rejects.toThrow("transport limit");
+  await expect(db.set("x", new Uint8Array(8_000_001))).rejects.toThrow("transport limit");
 });
 
 test("a lost reply invalidates the target and never retries a mutation", async () => {

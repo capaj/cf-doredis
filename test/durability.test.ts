@@ -139,6 +139,22 @@ describe("a failed write never destroys what it was replacing", () => {
     expect(run("SET", "k", new Uint8Array(PROTO_MAX_BULK_LEN)).kind).toBe("simple");
   });
 
+  test("large string growth, transfers and multi-key writes check row size before mutation", () => {
+    const full = new Uint8Array(8_000_000);
+    const longKey = new Uint8Array(400_000);
+    expect(run("SET", "max", full, "PX", "120000").kind).toBe("simple");
+    expect(run("APPEND", "max", "x").kind).toBe("error");
+    expect(run("SETRANGE", "max", "8000000", "x").kind).toBe("error");
+    run("SET", longKey, "old");
+    expect(run("MSET", "other", "x", longKey, full).kind).toBe("error");
+    expect(run("GET", "other").kind).toBe("null");
+    expect(run("RENAME", "max", longKey).kind).toBe("error");
+    expect(run("COPY", "max", longKey, "REPLACE").kind).toBe("error");
+    expect(text(run("GET", longKey))).toBe("old");
+    expect(run("STRLEN", "max")).toEqual({kind: "integer", value: 8_000_000n});
+    expect(run("PTTL", "max")).toEqual({kind: "integer", value: 120000n});
+  });
+
   test("an ordinary command error stays a reply and does not propagate", () => {
     run("SET", "k", "not-a-number");
     const reply = run("INCR", "k");

@@ -93,6 +93,17 @@ export default {
         }
         return Response.json(await stub().getOrSet("retry", () => "ok", {...cache, waitTimeoutMs: 0}));
       }
+      case "large": {
+        using redis = Redis.fromBinding(db);
+        const value = new Uint8Array(8_000_000).fill(0xff);
+        value[0] = 0;
+        await redis.set("large", value);
+        const stored = await redis.getBuffer("large");
+        if (!stored || stored.length !== value.length || !stored.every((v, i) => v === value[i])) {
+          throw new Error("Invalid 8 MB round trip");
+        }
+        return Response.json(stored.length);
+      }
       case "binary": {
         const bytes = new Uint8Array([0, 255, 254, 128]);
         const found = await db.getOrSet(bytes, () => bytes, {...cache, binary: true});

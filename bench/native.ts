@@ -73,6 +73,9 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
     }
     assert.equal(await measure("recover", "loader recovery", 2), "ok");
     assert.deepEqual(await measure("binary", "binary", 2), [0, 255, 254, 128]);
+    if (!Bun.argv.includes("--bounded")) {
+      assert.equal(await measure("large", "8 MB RPC round trip", 1), 8_000_000);
+    }
     const stats = (messages: number, commands: number) => ({connections: 1, messages, commands});
     const session = await measure<{quota: Limit}>("session", "mixed SDK session", 7);
     assert.deepEqual(session, {

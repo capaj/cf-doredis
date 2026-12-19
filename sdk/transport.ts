@@ -1,4 +1,5 @@
 import { type Call, decodeFrame, deserialize, encodeCall, packet, RedisError, TransportError } from "./protocol";
+import { MAX_REQUEST_BYTES } from "./limits";
 import { RpcChannel, type RedisBinding } from "./rpc";
 
 export type BindingOptions = {
@@ -38,12 +39,15 @@ function authProtocol(token: string): string {
 function readBase64(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(readBase64);
   if (typeof v !== "string" || v === "OK") return v;
-  return Uint8Array.from(atob(v), (ch) => ch.charCodeAt(0));
+  const raw = atob(v);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
 }
 
 export class Transport {
   readonly stats = { connections: 0, messages: 0, commands: 0 };
-  readonly maxBytes: number;
+  readonly maxBytes = MAX_REQUEST_BYTES;
   readonly maxArguments: number;
   readonly #rpc?: RpcChannel;
   readonly #url?: URL;
@@ -63,7 +67,6 @@ export class Transport {
     this.#timeout = options.timeoutMs ?? 10000;
     this.#automatic = options.automaticDeserialization !== false;
     this.#token = "token" in options ? options.token : "";
-    this.maxBytes = (this.#rest ? 1 : 2) * 1024 * 1024;
     this.maxArguments = this.#rest || "binding" in options ? 8192 : Infinity;
     if (!Number.isSafeInteger(this.#timeout) || this.#timeout < 1) throw new RangeError("Invalid timeoutMs");
     if ("binding" in options) {

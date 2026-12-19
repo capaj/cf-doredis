@@ -466,7 +466,7 @@ describe("RequestDecoder: protocol errors", () => {
   });
 
   test("bad bulk lengths", () => {
-    expect(push("*1\r\n$1048577\r\n")).toThrow("invalid bulk length");
+    expect(push("*1\r\n$8000001\r\n")).toThrow("invalid bulk length");
     expect(push("*1\r\n$4\r\nPINGxx")).toThrow("invalid bulk length");
     expect(push("*8193\r\n")).toThrow("invalid multibulk length");
     expect(push("*1\r\n$-1\r\n")).toThrow("ERR Protocol error: invalid bulk length");

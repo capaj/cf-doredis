@@ -275,6 +275,10 @@ export class RequestDecoder {
 
   remaining(): Uint8Array {
     const unparsed = this.#buffer.slice(this.#readOffset, this.#writeOffset);
+    if (!unparsed.length && this.#buffer.length > 1024 * 1024) {
+      this.#buffer = new Uint8Array(0);
+      this.#readOffset = this.#writeOffset = 0;
+    }
     const args = this.#pendingArgs;
     if (args === null) return unparsed;
     return concatBytes(this.#reframePendingCommand(args), unparsed);

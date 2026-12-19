@@ -21,6 +21,8 @@ export interface SqlStorage {
   readonly databaseSize?: number;
 }
 
+export const MAX_ROW_PAYLOAD_BYTES = 8 * 1024 * 1024 - 256;
+
 export const TABLE_META = "meta";
 export const TABLE_STRING = "str";
 export const TABLE_HASH = "hash";

@@ -95,7 +95,7 @@ const select: CommandSpec["handler"] = (ctx, argv) => {
 };
 
 const isPrintableClientName = (name: string): boolean =>
-  [...name].every((ch) => ch >= "!" && ch <= "~");
+  !/[^!-~]/.test(name);
 
 const hello: CommandSpec["handler"] = (ctx, argv) => {
   let protocol: 2 | 3 = ctx.conn.protocol;
