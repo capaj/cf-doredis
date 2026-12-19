@@ -57,6 +57,18 @@ using db = Redis.fromBinding(env.REDIS.getByName("main", { locationHint: "weur" 
 
 Cloudflare considers the hint only on first access. It can't guarantee a specific location or move an existing database.
 
+### Do I need backups?
+
+For caches you can rebuild and short-lived rate limits, you can usually skip scheduled backups. For data you can't recreate, keep an independent copy and test how you'll restore it.
+
+After an accidental `FLUSHDB`, Cloudflare's [point-in-time recovery API](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api) can roll back the **entire deployed database** to a point in the past 30 days. This requires code inside the Durable Object. cf-doredis doesn't expose a restore command.
+
+To [download a SQLite copy](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#export-a-sqlite-database) as `main.sqlite`, replace `my-app` with your deployed Worker's name and run the Cloudflare CLI with at least Editor access.
+
+```sh
+cf durable-objects export --worker my-app --class RedisDO --name main
+```
+
 ### Init options
 
 ```sh

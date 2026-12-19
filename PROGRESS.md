@@ -142,3 +142,7 @@ Reproduce with the [quick start](README.md) and [benchmark guide](bench/README.m
 ## 2026-12-19 · Durable Object placement
 
 - Added [a placement guide](README.md#where-does-the-database-run) covering first access, colocation, cross-region latency and independent databases. Linked the existing Frankfurt placement tests and verified Cloudflare's placement rules. The `weur` hint in the quickstart passed strict TypeScript checks with Cloudflare Worker types. No runtime or deployment changes.
+
+## 2026-12-19 · Backups and recovery
+
+- Added [backup guidance](README.md#do-i-need-backups) for caches, rate limits and data that needs an independent copy. Verified the recovery window against Cloudflare's documentation and the export flags against the installed CLI. No database was exported or restored.
