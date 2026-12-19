@@ -1,15 +1,23 @@
 # cf-doredis
 
-Embed Redis commands in your Cloudflare Worker. One named SQLite-backed Durable Object holds each database. The default package includes strings, hashes, lists, sets, sorted sets, TTLs, transactions, automatic batching, rate limits and cache loaders. Your Worker calls it through a trusted binding. No database URL, Redis listener, secret or router is required.
+**Redis commands for Cloudflare Workers, backed by SQLite in a Durable Object.**
+
+## Why cf-doredis?
+
+Suppose your Worker needs to limit each user to 60 requests a minute and cache an expensive API response for five minutes. A counter in memory only sees requests that reach the same Worker instance. Redis gives you shared state, but you have to provision a separate service, and each lookup can cross an ocean.
+
+With cf-doredis, you deploy the database alongside your Worker and call it through a private binding. One Durable Object coordinates requests for each named database. `rateLimit()` checks and updates a counter atomically. `getOrSet()` lets concurrent cache misses share one load. Cache hits and denied requests write zero SQLite rows.
+
+The embedded client also supports strings, hashes, lists, sets, sorted sets, TTLs, transactions and automatic batching. You can use it without a Redis server, database URL or credentials. Each database runs in [one location](#where-does-the-database-run), so [latency depends on placement](#benchmarks).
 
 Forked from [Dhravya/radish](https://github.com/Dhravya/radish/tree/98768e8124ca24ec3f76211daa45290392f6eefa). [MIT](LICENSE) © 2024 Dhravya Shah. The optional Lua build includes [additional third-party notices](lua/THIRD_PARTY.txt).
 
 ## Install in an existing Worker
 
-From the directory containing your Worker's Wrangler configuration, install the npm release and initialize the binding. For a prerelease checkout, use the [local package instructions](#test-a-local-package) for the install step.
+From the directory containing your Worker's Wrangler configuration, install the [GitHub prerelease](https://github.com/capaj/cf-doredis/releases/tag/v0.3.0) and initialize the binding. You can also [build the package from source](#test-a-local-package).
 
 ```sh
-npm install cf-doredis
+npm install https://github.com/capaj/cf-doredis/releases/download/v0.3.0/cf-doredis-0.3.0.tgz
 npx cf-doredis init
 npx wrangler types
 ```
@@ -167,6 +175,41 @@ New databases use `DOREDIS_META_LAYOUT=integer` by default. In a [deployed compa
 The setting only applies when a database is created. Existing cf-doredis databases keep their layout, even after `FLUSHDB`. To switch layouts, restore a verified export into a fresh database. There is no automatic conversion. The [paid 10 GB limit](https://developers.cloudflare.com/durable-objects/platform/limits/) covers the entire SQLite database, including keys, indexes and page overhead.
 
 A string can hold **8 MB (8,000,000 bytes)**. A plain `SET` still writes one row. The key and value together can occupy 8,388,352 bytes, reserving 256 bytes for SQLite metadata. Requests and replies each have an 8 MiB budget. Send large values individually and use RPC or WebSockets for binary data. See [SDK limits](sdk/README.md#payload-limits).
+
+## Benchmarks
+
+### Cache hits and rate limits
+
+In the [native operations test](bench/native.ts), 16 concurrent misses for one key ran the loader once. The next 16 requests hit the cache. The current build on local workerd reproduced these [earlier Cloudflare measurements](bench/results/native.json). Counts are totals for each row and exclude later expiry cleanup.
+
+| Operation | SQLite rows read | SQLite rows written | Alarm schedules |
+| --- | ---: | ---: | ---: |
+| 16 concurrent cache misses, one shared fill | 34 | 2 | 0 |
+| 16 cache hits | 16 | 0 | 0 |
+| Start a rate-limit window | 4 | 2 | 1 |
+| Allow another request in that window | 2 | 1 | 0 |
+| Deny a request | 1 | 0 | 0 |
+
+The rate-limit window already had the earliest expiry when the cache filled. An earlier deadline can require an additional alarm schedule. Run `bun bench/native.ts` to check the counters locally.
+
+### Latency from deployed Workers
+
+**Placement made the biggest difference.** In Frankfurt, the median first GET took 102 ms with [one database shared across regions](bench/duel/results.md) and 5 ms with [a separate local database](bench/duel/regional.md). The two regional databases held independent copies of the test data. cf-doredis doesn't replicate them.
+
+The table shows **p50 / p95 in milliseconds** with a local Durable Object in each region. Both Workers used one Upstash REST endpoint that resolved to US East. Ashburn gives the closer geographic comparison. The Frankfurt results include a transatlantic round trip to Upstash. We didn't test a Frankfurt Upstash replica.
+
+| Operation | Ashburn cf-doredis | Ashburn Upstash | Frankfurt cf-doredis | Frankfurt Upstash |
+| --- | ---: | ---: | ---: | ---: |
+| First GET, 256 B | 7 / 11 | 6 / 15 | 5 / 7 | 95 / 101 |
+| Second GET, another 256 B key | 3 / 5 | 5 / 11 | 2 / 3 | 95 / 100 |
+| Pipeline of eight 4 KiB GETs | 8 / 13 | 6 / 11 | 6 / 11 | 97 / 194 |
+| SET with expiry, 256 B | 15 / 18 | 6 / 13 | 21 / 23 | 95 / 111 |
+
+We timed 128 pairs per operation inside each Worker on 18 December 2026. The first GET was the first read in a handler, which could already be warm. These runs used an earlier binding via `stub.fetch`. Deployed latency for the current RPC client remains unmeasured. See the [method and raw results](bench/duel/README.md) for placement checks, outliers and reproduction steps.
+
+### Current RPC client on local workerd
+
+With 256 B values, 200 sequential GETs took 7 ms and 100 pipelines of 16 GETs took 11 ms. Each figure is the median **total time** over nine warm runs on one machine. These local timings exclude network latency. Run `bun bench/binding.ts` from a full clone to [repeat the benchmark](bench/README.md).
 
 ## Guides and evidence
 

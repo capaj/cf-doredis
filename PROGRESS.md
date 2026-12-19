@@ -150,3 +150,8 @@ Reproduce with the [quick start](README.md) and [benchmark guide](bench/README.m
 ## 2026-12-19 · Open-source verification
 
 - Verified the benchmark revision pins, the embedded Worker and the optional bridge. The current checkout passed TypeScript, 735 tests across 24 files, local workerd integration, the installed package check and the binding benchmark. Regenerated the Worker, regional and D1 summaries in check mode. No live benchmarks or deployments were needed.
+
+## 2026-12-19 · GitHub prerelease
+
+- Added [motivation](README.md#why-cf-doredis), a direct installation command for the GitHub package and [benchmarks](README.md#benchmarks). Checked both tables against the stored measurements. The deployed regional timings use the earlier fetch binding. The current RPC timings come from a separate local workerd run with Bun 1.5.0. The native operation counters matched the deployed cache and rate-limit samples.
+- For the next release, update the version in the install URL and local package example, run `bun run test:package`, then attach the output of `npm pack` to the matching GitHub release. The registry and GitHub release are independent.
