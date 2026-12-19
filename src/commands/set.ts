@@ -8,11 +8,11 @@ import {
   integer,
   set as setReply,
   upper,
-} from "../types";
-import { SYNTAX, fail } from "../errors";
-import type { SqlValue } from "../schema";
-import { asBytes, byteKey } from "../store";
-import { rejectOversizedValue } from "./string";
+} from "../types.js";
+import { SYNTAX, fail } from "../errors.js";
+import type { SqlValue } from "../schema.js";
+import { asBytes, byteKey } from "../store.js";
+import { rejectOversizedValue } from "./string.js";
 import {
   type CommandSpec,
   type Ctx,
@@ -26,14 +26,14 @@ import {
   sameBytes,
   spec,
   toI64,
-} from "./spec";
-import { elementScan, parseScanArgs, sampleRows } from "./hash";
+} from "./spec.js";
+import { elementScan, parseScanArgs, sampleRows } from "./hash.js";
 import {
   addToCardinality,
   cardinality,
   dropKeyWhenEmpty,
   setCardinality,
-} from "./cardinality";
+} from "./cardinality.js";
 
 interface MemberRow {
   readonly member: SqlValue;

@@ -1,9 +1,9 @@
-import { commandBytes, MAX_ARGUMENTS, MAX_BULK_BYTES, MAX_QUEUED_COMMANDS, MAX_REQUEST_BYTES } from "../sdk/limits";
-import { formatDouble } from "./dtoa";
-import type { Executor } from "./executor";
-import type { Expiry } from "./expiry";
-import type { Meter } from "./meter";
-import { encodeUtf8, type Reply } from "./types";
+import { commandBytes, MAX_ARGUMENTS, MAX_BULK_BYTES, MAX_QUEUED_COMMANDS, MAX_REQUEST_BYTES } from "../sdk/limits.js";
+import { formatDouble } from "./dtoa.js";
+import type { Executor } from "./executor.js";
+import type { Expiry } from "./expiry.js";
+import type { Meter } from "./meter.js";
+import { encodeUtf8, type Reply } from "./types.js";
 
 export function rpcValue(reply: Reply): unknown {
   switch (reply.kind) {

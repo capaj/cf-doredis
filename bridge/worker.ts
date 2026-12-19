@@ -1,5 +1,5 @@
-import type { Env } from "./do";
-export { RedisDO } from "./do";
+import type { Env } from "./do.js";
+export { RedisDO } from "./do.js";
 
 const encoder = new TextEncoder();
 function matches(value: string | undefined | null, secret: string) {

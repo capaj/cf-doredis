@@ -1,4 +1,4 @@
-import type { Store } from "./store";
+import type { Store } from "./store.js";
 
 export const GC_BATCH = 128;
 export const GC_RESOLUTION_MS = 1000;

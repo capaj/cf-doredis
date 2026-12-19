@@ -1,2 +1,2 @@
-export { RedisDO } from "./do";
-export * from "../sdk";
+export { RedisDO } from "./do.js";
+export * from "../sdk/index.js";

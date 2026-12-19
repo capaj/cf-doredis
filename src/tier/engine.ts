@@ -1,10 +1,10 @@
-import { TYPE_TABLE, type SqlStorage, type SqlValue } from "../schema";
-import { byteKey } from "../store";
-import type { EvictionCandidate, Tier } from "./store";
-import type { KeyType } from "../types";
-import { objectKeyFor, keyForObject, COLD_OBJECT_PREFIX, type ColdBucket } from "./bucket";
-import { decodeValue, encodeValue, type EvictedValue, type StoredType } from "./codec";
-import { DEFAULT_POLICY, planEvictions, type Candidate, type PlannerPolicy } from "./planner";
+import { TYPE_TABLE, type SqlStorage, type SqlValue } from "../schema.js";
+import { byteKey } from "../store.js";
+import type { EvictionCandidate, Tier } from "./store.js";
+import type { KeyType } from "../types.js";
+import { objectKeyFor, keyForObject, COLD_OBJECT_PREFIX, type ColdBucket } from "./bucket.js";
+import { decodeValue, encodeValue, type EvictedValue, type StoredType } from "./codec.js";
+import { DEFAULT_POLICY, planEvictions, type Candidate, type PlannerPolicy } from "./planner.js";
 
 export interface TierStore {
   readonly sql: SqlStorage;

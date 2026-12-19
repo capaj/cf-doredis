@@ -1,6 +1,6 @@
-import { argumentsFor, RedisError, TransportError, type Call } from "./protocol";
-import { commandBytes } from "./limits";
-import { Transport, type BindingOptions, type Prepared } from "./transport";
+import { argumentsFor, RedisError, TransportError, type Call } from "./protocol.js";
+import { commandBytes } from "./limits.js";
+import { Transport, type BindingOptions, type Prepared } from "./transport.js";
 
 type Result = unknown[] | {error: string};
 

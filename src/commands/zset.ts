@@ -9,11 +9,11 @@ import {
   error,
   integer,
   upper,
-} from "../types";
-import { NAN_RESULT, SYNTAX, fail, wrongArity } from "../errors";
-import { formatDouble } from "../dtoa";
-import type { SqlBinding, SqlValue } from "../schema";
-import { asBytes } from "../store";
+} from "../types.js";
+import { NAN_RESULT, SYNTAX, fail, wrongArity } from "../errors.js";
+import { formatDouble } from "../dtoa.js";
+import type { SqlBinding, SqlValue } from "../schema.js";
+import { asBytes } from "../store.js";
 import {
   type CommandSpec,
   type Ctx,
@@ -24,14 +24,14 @@ import {
   spec,
   toDouble,
   toI64,
-} from "./spec";
-import { elementScan, parseScanArgs, sampleRows } from "./hash";
+} from "./spec.js";
+import { elementScan, parseScanArgs, sampleRows } from "./hash.js";
 import {
   addToCardinality,
   cardinality,
   dropKeyWhenEmpty,
   setCardinality,
-} from "./cardinality";
+} from "./cardinality.js";
 
 interface MemberRow {
   readonly member: SqlValue;

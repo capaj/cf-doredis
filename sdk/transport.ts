@@ -1,5 +1,5 @@
-import { MAX_ARGUMENTS, MAX_QUEUED_COMMANDS, MAX_REQUEST_BYTES } from "./limits";
-import { type Call, deserialize, TransportError } from "./protocol";
+import { MAX_ARGUMENTS, MAX_QUEUED_COMMANDS, MAX_REQUEST_BYTES } from "./limits.js";
+import { type Call, deserialize, TransportError } from "./protocol.js";
 
 export type BindingOptions = {
   enableAutoPipelining?: boolean;

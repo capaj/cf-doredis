@@ -1,5 +1,5 @@
-import { byteKey } from "./store";
-import { array, bulk, error, integer, type Reply } from "./types";
+import { byteKey } from "./store.js";
+import { array, bulk, error, integer, type Reply } from "./types.js";
 
 const MAX_KEYS = 1024;
 const MAX_WAITERS = 1024;

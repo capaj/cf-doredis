@@ -1,5 +1,5 @@
-import router from "./worker";
-export { RedisDO } from "./do";
+import router from "./worker.js";
+export { RedisDO } from "./do.js";
 
 type LocalEnv = {
   DOREDIS_BINDING: string;

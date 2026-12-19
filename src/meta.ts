@@ -1,4 +1,4 @@
-import type { MetaLayout, SqlBinding, SqlCursor, SqlRow, SqlRowShape, SqlStorage } from "./schema";
+import type { MetaLayout, SqlBinding, SqlCursor, SqlRow, SqlRowShape, SqlStorage } from "./schema.js";
 
 export interface MetaRow {
   readonly type: string;

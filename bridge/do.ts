@@ -1,8 +1,8 @@
-import { MAX_REQUEST_BYTES } from "../sdk/limits";
-import { RedisDO as EmbeddedDO, type Env as EmbeddedEnv } from "../src/do";
-import { encodeUtf8 } from "../src/types";
-import { SessionExecutor } from "./session";
-import { handleRest } from "./rest";
+import { MAX_REQUEST_BYTES } from "../sdk/limits.js";
+import { RedisDO as EmbeddedDO, type Env as EmbeddedEnv } from "../src/do.js";
+import { encodeUtf8 } from "../src/types.js";
+import { SessionExecutor } from "./session.js";
+import { handleRest } from "./rest.js";
 
 export interface Env extends EmbeddedEnv {
   DATABASE: DurableObjectNamespace;

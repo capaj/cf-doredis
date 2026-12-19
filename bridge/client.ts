@@ -1,9 +1,9 @@
-import { Client } from "../sdk/client";
-import { NetworkTransport, type RedisConfig } from "./transport";
+import { Client } from "../sdk/client.js";
+import { NetworkTransport, type RedisConfig } from "./transport.js";
 
-export { Pipeline, type SetOptions } from "../sdk/client";
-export { RedisError, TransportError } from "../sdk/protocol";
-export type { GetOrSetOptions, RateLimitOptions, RateLimitResult } from "../sdk/native";
+export { Pipeline, type SetOptions } from "../sdk/client.js";
+export { RedisError, TransportError } from "../sdk/protocol.js";
+export type { GetOrSetOptions, RateLimitOptions, RateLimitResult } from "../sdk/native.js";
 export type { RedisConfig };
 
 type Key = string | Uint8Array;

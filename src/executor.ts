@@ -1,12 +1,12 @@
-import { commandBytes, MAX_BULK_BYTES, MAX_QUEUED_BYTES, MAX_QUEUED_COMMANDS, MAX_RESPONSE_BYTES } from "../sdk/limits";
-import { CacheFills } from "./cache";
-import { dispatch, internalErrorFor, keysOf, registry, satisfiesArity } from "./commands";
-import type { ConnState } from "./commands/spec";
-import { STRING_TOO_LONG } from "./errors";
-import { sizeOf } from "./reply";
-import type { SqlStorage } from "./schema";
-import type { Store } from "./store";
-import { array, decodeUtf8, error, type Command, type Reply } from "./types";
+import { commandBytes, MAX_BULK_BYTES, MAX_QUEUED_BYTES, MAX_QUEUED_COMMANDS, MAX_RESPONSE_BYTES } from "../sdk/limits.js";
+import { CacheFills } from "./cache.js";
+import { dispatch, internalErrorFor, keysOf, registry, satisfiesArity } from "./commands/index.js";
+import type { ConnState } from "./commands/spec.js";
+import { STRING_TOO_LONG } from "./errors.js";
+import { sizeOf } from "./reply.js";
+import type { SqlStorage } from "./schema.js";
+import type { Store } from "./store.js";
+import { array, decodeUtf8, error, type Command, type Reply } from "./types.js";
 
 export interface ExecutorHost {
   readonly sql: SqlStorage;

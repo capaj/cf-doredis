@@ -1,4 +1,4 @@
-import { dirname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 
 export async function startLocalWorker(
   entry: string, vars: Record<string, string>, config?: string, persistTo?: string,
@@ -47,7 +47,7 @@ export async function localBridge(binding: string, db: string, config?: string, 
     throw new Error("Invalid binding or database name");
   }
   const token = crypto.randomUUID();
-  const worker = await startLocalWorker(join(import.meta.dir, "../bridge/local.ts"), {
+  const worker = await startLocalWorker(join(import.meta.dir, "../bridge/local" + extname(import.meta.path)), {
     DOREDIS_BINDING: binding, DOREDIS_DATABASE_TOKENS: JSON.stringify({[db]: token}),
   }, config, persistTo);
   try {

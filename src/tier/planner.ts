@@ -1,5 +1,5 @@
-import type { KeyType } from "../types";
-import { ESTIMATED_BYTES_PER_ELEMENT, TOUCH_CLOCK_RESOLUTION_MS, TOUCH_SAMPLE_ONE_IN, type Tier } from "./store";
+import type { KeyType } from "../types.js";
+import { ESTIMATED_BYTES_PER_ELEMENT, TOUCH_CLOCK_RESOLUTION_MS, TOUCH_SAMPLE_ONE_IN, type Tier } from "./store.js";
 
 export type { Tier };
 

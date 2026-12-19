@@ -1,6 +1,6 @@
-import { SYNTAX, wrongArity } from "../errors";
-import { OK, PONG, array, bulk, integer, upper } from "../types";
-import { type CommandSpec, NO_KEYS, ascii, spec } from "./spec";
+import { SYNTAX, wrongArity } from "../errors.js";
+import { OK, PONG, array, bulk, integer, upper } from "../types.js";
+import { type CommandSpec, NO_KEYS, ascii, spec } from "./spec.js";
 
 const MS_PER_SECOND = 1000;
 const US_PER_MS = 1000;

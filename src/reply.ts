@@ -1,5 +1,5 @@
-import type { Reply } from "./types";
-import { formatDouble } from "./dtoa";
+import type { Reply } from "./types.js";
+import { formatDouble } from "./dtoa.js";
 
 export type ProtocolVersion = 2 | 3;
 

@@ -1,7 +1,7 @@
-import { DATA_TABLES, TABLE_META, TABLE_STRING, TYPE_TABLE, type SqlStorage, type SqlValue } from "../schema";
-import { Store, asBytes } from "../store";
-import type { KeyType } from "../types";
-import { TIER_COLD, TIER_HOT, TIER_WARM, applyTierSchema } from "./schema";
+import { DATA_TABLES, TABLE_META, TABLE_STRING, TYPE_TABLE, type SqlStorage, type SqlValue } from "../schema.js";
+import { Store, asBytes } from "../store.js";
+import type { KeyType } from "../types.js";
+import { TIER_COLD, TIER_HOT, TIER_WARM, applyTierSchema } from "./schema.js";
 
 export type Tier = typeof TIER_HOT | typeof TIER_WARM | typeof TIER_COLD;
 

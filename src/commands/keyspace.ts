@@ -1,8 +1,8 @@
-import { checkStringSize } from "./string";
-import { MAX_ROW_PAYLOAD_BYTES, TABLE_META, type SqlValue } from "../schema";
-import { SCAN_CURSOR_EXPIRED, asBytes, matchGlob } from "../store";
-import { MAX_DEADLINE_MS } from "../expiry";
-import { PROTO_MAX_BULK_LEN, NO_SUCH_KEY, SYNTAX, invalidExpire } from "../errors";
+import { checkStringSize } from "./string.js";
+import { MAX_ROW_PAYLOAD_BYTES, TABLE_META, type SqlValue } from "../schema.js";
+import { SCAN_CURSOR_EXPIRED, asBytes, matchGlob } from "../store.js";
+import { MAX_DEADLINE_MS } from "../expiry.js";
+import { PROTO_MAX_BULK_LEN, NO_SUCH_KEY, SYNTAX, invalidExpire } from "../errors.js";
 import {
   type Command,
   type KeyType,
@@ -16,7 +16,7 @@ import {
   simple,
   upper,
   decodeUtf8,
-} from "../types";
+} from "../types.js";
 import {
   type CommandSpec,
   type Ctx,
@@ -32,7 +32,7 @@ import {
   ONE_KEY,
   sameBytes,
   spec,
-} from "./spec";
+} from "./spec.js";
 
 const INVALID_CURSOR = error("ERR invalid cursor");
 const EXPIRED_CURSOR = error("ERR scan cursor expired");

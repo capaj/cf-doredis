@@ -1,13 +1,13 @@
-import { registry as shared } from "../src/commands";
+import { registry as shared } from "../src/commands/index.js";
 import {
   COMMAND_HAS_NO_KEYS,
   INVALID_ARGCOUNT_FOR_COMMAND,
   INVALID_COMMAND_SPECIFIED,
   PROTO_MAX_BULK_LEN,
   wrongArity,
-} from "../src/errors";
-import { TABLE_META } from "../src/schema";
-import { globToRegExp } from "../src/store";
+} from "../src/errors.js";
+import { TABLE_META } from "../src/schema.js";
+import { globToRegExp } from "../src/store.js";
 import {
   type Command,
   type Reply,
@@ -21,7 +21,7 @@ import {
   simple,
   upper,
   decodeUtf8,
-} from "../src/types";
+} from "../src/types.js";
 import {
   type CommandSpec,
   type Ctx,
@@ -32,7 +32,7 @@ import {
   satisfiesArity,
   spec,
   toI64,
-} from "../src/commands/spec";
+} from "../src/commands/spec.js";
 
 const DOREDIS_VERSION = "0.3.0";
 const REDIS_COMPATIBILITY_VERSION = "7.4.11";

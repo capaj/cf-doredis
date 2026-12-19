@@ -1,11 +1,11 @@
-import { Client } from "./client";
-import { RpcTransport, type RedisBinding } from "./rpc";
-import type { BindingOptions } from "./transport";
+import { Client } from "./client.js";
+import { RpcTransport, type RedisBinding } from "./rpc.js";
+import type { BindingOptions } from "./transport.js";
 
-export { Pipeline, type SetOptions } from "./client";
-export { RedisError, TransportError } from "./protocol";
+export { Pipeline, type SetOptions } from "./client.js";
+export { RedisError, TransportError } from "./protocol.js";
 export type { RedisBinding, BindingOptions };
-export type { GetOrSetOptions, RateLimitOptions, RateLimitResult } from "./native";
+export type { GetOrSetOptions, RateLimitOptions, RateLimitResult } from "./native.js";
 
 export class Redis extends Client<Uint8Array[]> {
   constructor(config: BindingOptions & { binding: RedisBinding }) {

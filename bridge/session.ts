@@ -1,18 +1,18 @@
-import { MAX_RESPONSE_BYTES, ProtocolError, RequestDecoder, encodeReply, sizeOf } from "./resp";
-import { Executor, EXECABORT, FLUSH_COMMANDS, type ExecutorHost } from "../src/executor";
-import { commandBytes, MAX_QUEUED_BYTES, MAX_QUEUED_COMMANDS } from "../sdk/limits";
+import { MAX_RESPONSE_BYTES, ProtocolError, RequestDecoder, encodeReply, sizeOf } from "./resp.js";
+import { Executor, EXECABORT, FLUSH_COMMANDS, type ExecutorHost } from "../src/executor.js";
+import { commandBytes, MAX_QUEUED_BYTES, MAX_QUEUED_COMMANDS } from "../sdk/limits.js";
 import {
   internalErrorFor,
   keysOf,
   satisfiesArity,
-} from "../src/commands";
-import { registry } from "./server";
-import type { ConnState } from "../src/commands/spec";
-import { MAX_ROW_PAYLOAD_BYTES, TABLE_INTERNAL_COUNTERS, TABLE_META, type SqlStorage } from "../src/schema";
-import { asBytes, byteKey } from "../src/store";
-import { TIER_COLD } from "../src/tier/schema";
-import { TieredStore } from "../src/tier/store";
-import type { ColdBucket } from "../src/tier/bucket";
+} from "../src/commands/index.js";
+import { registry } from "./server.js";
+import type { ConnState } from "../src/commands/spec.js";
+import { MAX_ROW_PAYLOAD_BYTES, TABLE_INTERNAL_COUNTERS, TABLE_META, type SqlStorage } from "../src/schema.js";
+import { asBytes, byteKey } from "../src/store.js";
+import { TIER_COLD } from "../src/tier/schema.js";
+import { TieredStore } from "../src/tier/store.js";
+import type { ColdBucket } from "../src/tier/bucket.js";
 import {
   DEFAULT_TIER_POLICY,
   assertFaultedIn,
@@ -23,8 +23,8 @@ import {
   type TierDeps,
   type TierPass,
   type TierPolicy,
-} from "../src/tier/engine";
-import { describeBytes, PROTO_MAX_BULK_LEN, STRING_TOO_LONG, unknownCommand, wrongArity } from "../src/errors";
+} from "../src/tier/engine.js";
+import { describeBytes, PROTO_MAX_BULK_LEN, STRING_TOO_LONG, unknownCommand, wrongArity } from "../src/errors.js";
 import {
   type Command,
   type Reply,
@@ -39,7 +39,7 @@ import {
   integer,
   push,
   simple,
-} from "../src/types";
+} from "../src/types.js";
 
 export const MAX_PENDING_INPUT_BYTES = MAX_ROW_PAYLOAD_BYTES;
 export const MAX_SUBSCRIPTIONS = 1024;

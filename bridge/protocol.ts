@@ -1,9 +1,9 @@
-import { MAX_BULK_BYTES } from "../sdk/limits";
-import { RedisError, stringify, validateCommand, type Call } from "../sdk/protocol";
+import { MAX_BULK_BYTES } from "../sdk/limits.js";
+import { RedisError, stringify, validateCommand, type Call } from "../sdk/protocol.js";
 
 const encoder = new TextEncoder();
 const encoded = (text: string) => encoder.encode(text) as Uint8Array<ArrayBuffer>;
-const utf8 = new TextDecoder("utf-8", {ignoreBOM:true});
+const utf8 = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false });
 
 export function encodeCall(call: Call, rest: boolean): Uint8Array<ArrayBuffer> {
   validateCommand(call);

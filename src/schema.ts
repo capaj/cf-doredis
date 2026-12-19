@@ -1,4 +1,4 @@
-import type { KeyType } from "./types";
+import type { KeyType } from "./types.js";
 
 export type SqlValue = ArrayBuffer | string | number | null;
 

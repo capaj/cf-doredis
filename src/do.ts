@@ -1,16 +1,16 @@
 import { DurableObject, RpcTarget } from "cloudflare:workers";
-import { executeBatch } from "./rpc";
-import { Store } from "./store";
-import { Executor, type ExecutorHost } from "./executor";
-import { Expiry, GC_BATCH } from "./expiry";
-import { Meter } from "./meter";
-import { encodeUtf8 } from "./types";
-import type { MetaLayout, SqlStorage } from "./schema";
-import { argumentsFor, deserialize, RedisError, type Call } from "../sdk/protocol";
+import { executeBatch } from "./rpc.js";
+import { Store } from "./store.js";
+import { Executor, type ExecutorHost } from "./executor.js";
+import { Expiry, GC_BATCH } from "./expiry.js";
+import { Meter } from "./meter.js";
+import { encodeUtf8 } from "./types.js";
+import type { MetaLayout, SqlStorage } from "./schema.js";
+import { argumentsFor, deserialize, RedisError, type Call } from "../sdk/protocol.js";
 import {
   getOrSetCall, rateLimitCall, loadCache,
   type GetOrSetOptions, type RateLimitOptions, type RateLimitResult,
-} from "../sdk/native";
+} from "../sdk/native.js";
 
 type CacheValue = string | number | boolean | null | Uint8Array | object;
 

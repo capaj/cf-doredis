@@ -1,4 +1,4 @@
-import { MAX_BULK_BYTES } from "./limits";
+import { MAX_BULK_BYTES } from "./limits.js";
 
 export class RedisError extends Error {
   override readonly name = "RedisError";
@@ -19,7 +19,7 @@ export type Call = {
 
 const encoder = new TextEncoder();
 const encoded = (text: string) => encoder.encode(text) as Uint8Array<ArrayBuffer>;
-const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
+const utf8 = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false });
 const reserved = new Set([
   "multi", "exec", "discard", "watch", "unwatch", "hello", "quit", "reset",
   "subscribe", "unsubscribe", "psubscribe", "punsubscribe", "client", "select", "auth",

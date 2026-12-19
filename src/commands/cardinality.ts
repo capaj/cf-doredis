@@ -1,6 +1,6 @@
-import { TABLE_META, TYPE_TABLE } from "../schema";
-import type { KeyType } from "../types";
-import type { Ctx } from "./spec";
+import { TABLE_META, TYPE_TABLE } from "../schema.js";
+import type { KeyType } from "../types.js";
+import type { Ctx } from "./spec.js";
 
 export type AggregateType = Exclude<KeyType, "none" | "string">;
 

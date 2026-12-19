@@ -12,7 +12,7 @@ bun run connect --binding DATABASE --db demo --config wrangler.jsonc --port 1637
 redis-cli -p 16379 GET visits
 ```
 
-Use Ctrl-C to stop the bridge and restart your app. In another project with this package and Wrangler installed, use `bunx --no-install cf-doredis connect` with the same options. The local TCP port grants full read and write access without authentication. Keep the listener private.
+Use Ctrl-C to stop the bridge and restart your app. For a project initialized with `npx cf-doredis init`, use `npx cf-doredis connect --binding REDIS --db main --port 16379`. This subcommand needs Bun and the project's Wrangler install. The local TCP port grants full read and write access without authentication. Keep the listener private.
 
 ## Connect to a network bridge
 

@@ -10,11 +10,11 @@ import {
   error,
   integer,
   upper,
-} from "../types";
-import { INDEX_OUT_OF_RANGE, SYNTAX, fail, wrongArity } from "../errors";
-import type { SqlValue } from "../schema";
-import { asBytes } from "../store";
-import { addToCardinality, cardinality, dropKeyWhenEmpty } from "./cardinality";
+} from "../types.js";
+import { INDEX_OUT_OF_RANGE, SYNTAX, fail, wrongArity } from "../errors.js";
+import type { SqlValue } from "../schema.js";
+import { asBytes } from "../store.js";
+import { addToCardinality, cardinality, dropKeyWhenEmpty } from "./cardinality.js";
 import {
   type CommandSpec,
   type Ctx,
@@ -25,7 +25,7 @@ import {
   sameBytes,
   spec,
   toI64,
-} from "./spec";
+} from "./spec.js";
 
 interface ValRow {
   readonly val: SqlValue;

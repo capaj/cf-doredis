@@ -13,10 +13,10 @@ import {
   type SqlRowShape,
   type SqlStorage,
   type SqlValue,
-} from "./schema";
-import { GLOB_PATTERN_TOO_LONG, WRONGTYPE, fail } from "./errors";
-import { MetaTable, type MetaRow, type Position } from "./meta";
-import { type KeyType, encodeUtf8 } from "./types";
+} from "./schema.js";
+import { GLOB_PATTERN_TOO_LONG, WRONGTYPE, fail } from "./errors.js";
+import { MetaTable, type MetaRow, type Position } from "./meta.js";
+import { type KeyType, encodeUtf8 } from "./types.js";
 
 const ABANDONED_CURSOR_AFTER_MS = 60_000;
 

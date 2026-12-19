@@ -1,4 +1,4 @@
-import type { SqlBinding, SqlCursor, SqlRow, SqlRowShape, SqlStorage, SqlValue } from "./schema";
+import type { SqlBinding, SqlCursor, SqlRow, SqlRowShape, SqlStorage, SqlValue } from "./schema.js";
 
 export class Meter {
   readonly boot = crypto.randomUUID();

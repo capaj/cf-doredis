@@ -1,4 +1,4 @@
-import { RedisError, TransportError, type Call } from "./protocol";
+import { RedisError, TransportError, type Call } from "./protocol.js";
 
 type Key = string | Uint8Array;
 export type RateLimitOptions = { limit: number; windowMs: number; cost?: number };

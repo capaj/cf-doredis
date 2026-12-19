@@ -1,5 +1,5 @@
-import { MAX_BULK_BYTES } from "../sdk/limits";
-import { type Reply, encodeUtf8, error } from "./types";
+import { MAX_BULK_BYTES } from "../sdk/limits.js";
+import { type Reply, encodeUtf8, error } from "./types.js";
 
 export const WRONGTYPE = error("WRONGTYPE Operation against a key holding the wrong kind of value");
 export const NOT_INTEGER = error("ERR value is not an integer or out of range");

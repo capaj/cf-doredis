@@ -1,7 +1,7 @@
-import { MAX_ROW_PAYLOAD_BYTES } from "../schema";
-import { asBytes } from "../store";
-import { MAX_RESPONSE_BYTES } from "../../sdk/limits";
-import { MAX_DEADLINE_MS } from "../expiry";
+import { MAX_ROW_PAYLOAD_BYTES } from "../schema.js";
+import { asBytes } from "../store.js";
+import { MAX_RESPONSE_BYTES } from "../../sdk/limits.js";
+import { MAX_DEADLINE_MS } from "../expiry.js";
 import {
   DECR_OVERFLOW,
   FLOAT_NAN_OR_INF,
@@ -15,7 +15,7 @@ import {
   fail,
   invalidExpire,
   wrongArity,
-} from "../errors";
+} from "../errors.js";
 import {
   type Command,
   type Reply,
@@ -26,7 +26,7 @@ import {
   error,
   integer,
   upper,
-} from "../types";
+} from "../types.js";
 import {
   type CommandSpec,
   type Ctx,
@@ -44,7 +44,7 @@ import {
   ONE_KEY,
   spec,
   toLongDouble,
-} from "./spec";
+} from "./spec.js";
 
 const MAX_EXPIRE_SECONDS = I64_MAX / 1000n;
 const MS_PER_SECOND = 1000n;

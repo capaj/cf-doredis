@@ -11,17 +11,17 @@ import {
   integer,
   map,
   upper,
-} from "../types";
-import { INT_OVERFLOW, NOT_FLOAT, SYNTAX, fail, wrongArity } from "../errors";
+} from "../types.js";
+import { INT_OVERFLOW, NOT_FLOAT, SYNTAX, fail, wrongArity } from "../errors.js";
 import {
   type SqlValue,
   COUNTER_SCAN_CURSOR_ID,
   TABLE_INTERNAL_COUNTERS,
   TABLE_SCAN_CURSOR,
-} from "../schema";
-import { asBytes, matchGlob } from "../store";
-import { MAX_RESPONSE_BYTES } from "../../sdk/limits";
-import { addToCardinality, cardinality, dropKeyWhenEmpty } from "./cardinality";
+} from "../schema.js";
+import { asBytes, matchGlob } from "../store.js";
+import { MAX_RESPONSE_BYTES } from "../../sdk/limits.js";
+import { addToCardinality, cardinality, dropKeyWhenEmpty } from "./cardinality.js";
 import {
   type CommandSpec,
   type Ctx,
@@ -38,7 +38,7 @@ import {
   spec,
   toI64,
   toLongDouble,
-} from "./spec";
+} from "./spec.js";
 
 interface FieldRow {
   readonly field: SqlValue;

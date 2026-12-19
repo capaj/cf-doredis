@@ -1,11 +1,11 @@
-import { MAX_REQUEST_BYTES, MAX_ARGUMENTS, MAX_QUEUED_COMMANDS } from "../sdk/limits";
-import { formatDouble } from "../src/dtoa";
-import { encodeReply } from "./resp";
-import { concatBytes, type SessionExecutor } from "./session";
-import { encodeUtf8, type Command, type Reply } from "../src/types";
+import { MAX_REQUEST_BYTES, MAX_ARGUMENTS, MAX_QUEUED_COMMANDS } from "../sdk/limits.js";
+import { formatDouble } from "../src/dtoa.js";
+import { encodeReply } from "./resp.js";
+import { concatBytes, type SessionExecutor } from "./session.js";
+import { encodeUtf8, type Command, type Reply } from "../src/types.js";
 
 const headers = { "cache-control": "no-store" };
-const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
+const utf8 = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false });
 
 class BadRequest extends Error {
   constructor(message: string, readonly status = 400) {
@@ -35,7 +35,7 @@ async function bodyBytes(request: Request): Promise<Uint8Array> {
 function commandsFromJson(bytes: Uint8Array, batch: boolean): Command[] {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
   } catch {
     throw new BadRequest("Expected a JSON command or array of commands");
   }

@@ -1,15 +1,15 @@
-import { type Command, type Reply, decodeUtf8, error } from "../types";
-import { RedisError, unknownCommand, wrongArity } from "../errors";
-import type { CommandSpec, Ctx } from "./spec";
-import { extractKeys, satisfiesArity } from "./spec";
+import { type Command, type Reply, decodeUtf8, error } from "../types.js";
+import { RedisError, unknownCommand, wrongArity } from "../errors.js";
+import type { CommandSpec, Ctx } from "./spec.js";
+import { extractKeys, satisfiesArity } from "./spec.js";
 
-import { stringCommands } from "./string";
-import { keyspaceCommands } from "./keyspace";
-import { serverCommands } from "./server";
-import { hashCommands } from "./hash";
-import { listCommands } from "./list";
-import { setCommands } from "./set";
-import { zsetCommands } from "./zset";
+import { stringCommands } from "./string.js";
+import { keyspaceCommands } from "./keyspace.js";
+import { serverCommands } from "./server.js";
+import { hashCommands } from "./hash.js";
+import { listCommands } from "./list.js";
+import { setCommands } from "./set.js";
+import { zsetCommands } from "./zset.js";
 
 const ALL: readonly CommandSpec[] = [
   ...stringCommands,

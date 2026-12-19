@@ -1,6 +1,6 @@
-import { PROTO_MAX_BULK_LEN } from "../errors";
-import type { SqlValue } from "../schema";
-import { type KeyType, encodeUtf8 } from "../types";
+import { PROTO_MAX_BULK_LEN } from "../errors.js";
+import type { SqlValue } from "../schema.js";
+import { type KeyType, encodeUtf8 } from "../types.js";
 
 export type StoredType = Exclude<KeyType, "none">;
 
@@ -185,7 +185,7 @@ export const encodeValue = (value: EvictedValue): Uint8Array => {
   return out;
 };
 
-const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 
 const copyBuffer = (source: Uint8Array): ArrayBuffer => {
   const copy = new Uint8Array(source.byteLength);

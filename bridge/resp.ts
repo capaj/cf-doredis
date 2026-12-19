@@ -1,9 +1,9 @@
-import { booleanLiteral, bulkSize, mapHeaderCount, nullLiteral, sanitizeLine, sizeOf, type ProtocolVersion } from "../src/reply";
-export { sizeOf, type ProtocolVersion } from "../src/reply";
-export { MAX_RESPONSE_BYTES } from "../sdk/limits";
-import { type Command, type Reply, error as errorReply } from "../src/types";
-import { describeBytes, PROTO_MAX_BULK_LEN } from "../src/errors";
-import { formatDouble } from "../src/dtoa";
+import { booleanLiteral, bulkSize, mapHeaderCount, nullLiteral, sanitizeLine, sizeOf, type ProtocolVersion } from "../src/reply.js";
+export { sizeOf, type ProtocolVersion } from "../src/reply.js";
+export { MAX_RESPONSE_BYTES } from "../sdk/limits.js";
+import { type Command, type Reply, error as errorReply } from "../src/types.js";
+import { describeBytes, PROTO_MAX_BULK_LEN } from "../src/errors.js";
+import { formatDouble } from "../src/dtoa.js";
 
 export class ProtocolError extends Error {
   readonly reply: Reply;

@@ -4,6 +4,7 @@
     "lib": ["ES2022"],
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "paths": { "cf-doredis": ["./src/index.ts"] },
     "types": ["@cloudflare/workers-types", "bun-types"],
     "strict": true,
     "noUncheckedIndexedAccess": true,
@@ -15,6 +16,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "bridge", "examples", "shim", "test", "sdk", "bench", "lua"],
+  "include": ["src", "bridge", "scripts", "cli", "examples", "shim", "test", "sdk", "bench", "lua"],
   "exclude": ["bench/original.ts"]
 }

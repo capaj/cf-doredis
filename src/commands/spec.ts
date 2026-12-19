@@ -1,9 +1,9 @@
-import type { SqlStorage } from "../schema";
-import type { CacheFills } from "../cache";
-import type { Store } from "../store";
-import { NOT_FLOAT, NOT_INTEGER, fail } from "../errors";
-import type { Command, Reply } from "../types";
-import { decodeUtf8 } from "../types";
+import type { SqlStorage } from "../schema.js";
+import type { CacheFills } from "../cache.js";
+import type { Store } from "../store.js";
+import { NOT_FLOAT, NOT_INTEGER, fail } from "../errors.js";
+import type { Command, Reply } from "../types.js";
+import { decodeUtf8 } from "../types.js";
 
 export interface ConnState {
   protocol: 2 | 3;

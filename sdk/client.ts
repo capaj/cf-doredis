@@ -1,8 +1,9 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 import {
   getOrSetCall, loadCache, rateLimitCall, type GetOrSetOptions, type RateLimitOptions, type RateLimitResult,
-} from "./native";
-import { type Call, RedisError, TransportError } from "./protocol";
-import type { BindingOptions, Prepared, Transport } from "./transport";
+} from "./native.js";
+import { type Call, RedisError, TransportError } from "./protocol.js";
+import type { BindingOptions, Prepared, Transport } from "./transport.js";
 
 type Key = string | Uint8Array;
 type Integer = number | string;

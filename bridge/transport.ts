@@ -1,6 +1,6 @@
-import { decodeFrame, encodeCall, packet } from "./protocol";
-import { RedisError, TransportError, type Call } from "../sdk/protocol";
-import { Transport, type BindingOptions, type Prepared } from "../sdk/transport";
+import { decodeFrame, encodeCall, packet } from "./protocol.js";
+import { RedisError, TransportError, type Call } from "../sdk/protocol.js";
+import { Transport, type BindingOptions, type Prepared } from "../sdk/transport.js";
 
 export type RedisConfig = BindingOptions & {
   url: string;

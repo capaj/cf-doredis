@@ -4,9 +4,54 @@ Embed Redis commands in your Cloudflare Worker. One named SQLite-backed Durable 
 
 Forked from [Dhravya/radish](https://github.com/Dhravya/radish/tree/98768e8124ca24ec3f76211daa45290392f6eefa). [MIT](LICENSE) © 2024 Dhravya Shah. The optional Lua build includes [additional third-party notices](lua/THIRD_PARTY.txt).
 
+## Install in an existing Worker
+
+From the directory containing your Worker's Wrangler configuration, install the npm release and initialize the binding. For a prerelease checkout, use the [local package instructions](#test-a-local-package) for the install step.
+
+```sh
+npm install cf-doredis
+npx cf-doredis init
+npx wrangler types
+```
+
+The initializer registers a SQLite-backed Durable Object, adds a `REDIS` binding and appends `export { RedisDO } from "cf-doredis";` to the Worker entrypoint. Keep this export alongside your application's handler. The last command refreshes TypeScript's `Env` interface. JavaScript projects can skip it.
+
+```ts
+import { Redis } from "cf-doredis"
+export { RedisDO } from "cf-doredis"
+
+export default {
+  async fetch(_request, env) {
+    using db = Redis.fromBinding(env.REDIS.getByName("main"))
+    const visits = await db.incr("visits")
+    return Response.json({ visits })
+  },
+} satisfies ExportedHandler<Env>
+```
+
+Run `npx wrangler dev` and request the route twice to see the counter advance. Each call to `getByName("main")` selects the same database in this namespace. A different name selects a separate database. Your app controls access. Initialization does not deploy anything or open a Redis endpoint.
+
+### Init options
+
+```sh
+npx cf-doredis init --dry-run
+npx cf-doredis init --config ./app/wrangler.jsonc --binding CACHE
+npx cf-doredis init --env staging
+```
+
+- Run with Node and a current Wrangler. Bun is only required for the optional TCP bridge and developing this package.
+- Discovery checks the working directory for `wrangler.jsonc`, `wrangler.json` or `wrangler.toml`. The configuration needs a `main` path to an existing JavaScript or TypeScript Worker module. For a generated entrypoint, [configure the source manually](#add-it-to-a-worker).
+- The default binding is `REDIS`. An existing local `RedisDO` binding is reused. Choose another name with `--binding` if an unrelated binding already uses that name. A second run leaves completed setup unchanged.
+- New configurations use [Wrangler class exports](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/). A project that already uses `migrations` gets an additional SQLite migration if needed. The CLI preserves existing migration history and rejects conflicting storage or class declarations.
+- By default the command configures the top-level Worker. Use `--env` for each named environment that needs the binding. If environments share a source file, they also share the class re-export. Use matching configuration and environment flags with `wrangler types`.
+
+## Test a local package
+
+From a checkout with Bun and Node installed, run `bun install --frozen-lockfile` and `npm pack`. Install the resulting archive in your app with `npm install /path/to/cf-doredis-0.3.0.tgz`, then run the same `init` and `wrangler types` commands. The package ships ESM JavaScript and type declarations. It has no runtime npm dependencies.
+
 ## Run locally
 
-Use Bun and Node with this checkout. The package is private and has no npm release. Another Bun app can use a local dependency with `bun add ../cf-doredis` from a sibling directory.
+To try the example in this repository with its existing `DATABASE` binding, run these commands from the checkout.
 
 ```sh
 bun install --frozen-lockfile
@@ -41,7 +86,7 @@ The quota check and conditional catalog lookup use one [billable RPC session](ht
 
 ## Add it to a Worker
 
-For a new database, keep your application's entrypoint and add the binding and migration below to its Wrangler config. Choose the next unused migration tag. Export `RedisDO` from your entrypoint as shown above. The app decides which users may access each key and database. A binding can run destructive commands, so keep it inside trusted code.
+For manual setup, keep your application's entrypoint and export `RedisDO` as shown above. The example below uses the repository's `DATABASE` name and Wrangler's migration format. Choose the next unused migration tag and preserve any existing migrations. If your config uses `exports`, add `RedisDO` there with `type: "durable-object"` and `storage: "sqlite"` instead of adding a migration. The app decides which users may access each key and database. A binding can run destructive commands, so keep it inside trusted code.
 
 ```jsonc
 {
@@ -58,7 +103,7 @@ For a separate database Worker, [wrangler.jsonc](wrangler.jsonc) deploys just th
 
 ## Optional Redis bridge
 
-**Local inspection.** Stop the local example, then run the following from the same directory. The bridge temporarily opens the same Wrangler SQLite state. Use an unused loopback port. Any local client with access to it can write or delete keys.
+**Local inspection.** In an initialized npm project with Bun and Wrangler installed, stop the local Worker and run `npx cf-doredis connect --binding REDIS --db main --port 16379`. For this repository, stop the local example, then run the following from the same directory. The bridge temporarily opens the same Wrangler SQLite state. Use an unused loopback port. Any local client with access to it can write or delete keys.
 
 ```sh
 bun run connect --binding DATABASE --db demo --port 16379
@@ -103,6 +148,7 @@ A string can hold **8 MB (8,000,000 bytes)**. A plain `SET` still writes one row
 ```sh
 bun run typecheck
 bun run test
+bun run test:package
 bun run build:redis
 bun run integration
 bun run diff

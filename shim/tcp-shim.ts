@@ -516,13 +516,13 @@ const parseArgs = (argv: readonly string[]) => {
 
 if (import.meta.main) {
   let shim: Shim;
-  let local: Awaited<ReturnType<typeof import("./local").localBridge>> | undefined;
+  let local: Awaited<ReturnType<typeof import("./local.js").localBridge>> | undefined;
   try {
     const args = Bun.argv.slice(2);
     if (args[0] === "connect") args.shift();
     const options = parseArgs(args);
     if (options.binding !== undefined) {
-      const {localBridge} = await import("./local");
+      const {localBridge} = await import("./local.js");
       local = await localBridge(options.binding, options.db ?? "default", options.config);
     }
     shim = startShim({...options, ...local});

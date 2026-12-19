@@ -1,4 +1,4 @@
-import { COMMON_TABLES, DATA_TABLES, TABLE_META, TABLE_STRING, type SqlStorage } from "../schema";
+import { COMMON_TABLES, DATA_TABLES, TABLE_META, TABLE_STRING, type SqlStorage } from "../schema.js";
 
 export const TIER_HOT = "hot";
 export const TIER_WARM = "warm";
