@@ -1,8 +1,11 @@
+import {
+  getOrSetCall, loadCache, rateLimitCall, type GetOrSetOptions, type RateLimitOptions, type RateLimitResult,
+} from "./native";
 import { type Call, RedisError, TransportError } from "./protocol";
 import { type Prepared, type RedisConfig, Transport } from "./transport";
 
 export { RedisError, TransportError };
-export type { RedisConfig };
+export type { RedisConfig, GetOrSetOptions, RateLimitOptions, RateLimitResult };
 
 type Key = string | Uint8Array;
 type Integer = number | string;
@@ -171,6 +174,14 @@ export class Pipeline extends Commands<true> {
     return this;
   }
 
+  rateLimit(key: Key, options: RateLimitOptions) {
+    return this.submit(rateLimitCall(key, options));
+  }
+
+  getOrSet<T>(key: Key, value: T extends (...args: never[]) => unknown ? never : T, options: GetOrSetOptions = {}) {
+    return this.submit(getOrSetCall(key, value, options));
+  }
+
   length() { return this.#commands.length; }
 
   exec(opts: { keepErrors: true }): Promise<PipelineResults>;
@@ -218,6 +229,18 @@ export class Redis extends Commands<false> {
   }
 
   get stats() { return { ...this.#transport.stats }; }
+
+  async rateLimit(key: Key, options: RateLimitOptions): Promise<RateLimitResult> {
+    return this.submit(rateLimitCall(key, options));
+  }
+
+  getOrSet<T>(key: Key, value: T | (() => T | Promise<T>), options: GetOrSetOptions & { binary: true }): Promise<Uint8Array>;
+  getOrSet<T>(key: Key, value: T | (() => T | Promise<T>), options?: GetOrSetOptions): Promise<T>;
+  async getOrSet(key: Key, value: unknown, options: GetOrSetOptions = {}): Promise<unknown> {
+    if (typeof value !== "function") return this.submit(getOrSetCall(key, value, options));
+    return loadCache(key, () => value(), options,
+      (args, binary) => this.command(args, { binary }), this.#transport.signal);
+  }
 
   protected submit<T>(call: Call): Promise<T> {
     return new Promise<unknown>((resolve, reject) => {

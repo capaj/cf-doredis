@@ -16,12 +16,13 @@ export async function prepareBaseline() {
   await $`mkdir -p .baseline && git archive ${sha} src test/local-server.ts test/sqlite-adapter.ts | tar -xf - -C .baseline`;
 }
 
-export async function local(target: "original" | "optimized" | "lua" | "layout", port: number, scoped = false, layout?: "integer" | "blob") {
+export async function local(target: "original" | "optimized" | "lua" | "layout" | "native", port: number, scoped = false, layout?: "integer" | "blob") {
   if (target === "original") await prepareBaseline();
   const folder = await mkdtemp(join(tmpdir(), "radish-"));
   const token = crypto.randomUUID();
   const url = "http://127.0.0.1:" + port;
-  const config = target === "layout" ? "bench/layout.jsonc" : target === "original" ? "bench/original.jsonc" : target === "lua" ? "lua/wrangler.jsonc" : "wrangler.jsonc";
+  const config = target === "layout" || target === "native" || target === "original"
+    ? "bench/" + target + ".jsonc" : target === "lua" ? "lua/wrangler.jsonc" : "wrangler.jsonc";
   const credentials = scoped ? ["--var", "RADISH_DATABASE_TOKENS:" + JSON.stringify({alpha:token,beta:crypto.randomUUID()})]
     : ["--var", "RADISH_AUTH_TOKEN:" + token];
   const proc = Bun.spawn(["node", "node_modules/wrangler/bin/wrangler.js", "dev", "--local", "--config", config,

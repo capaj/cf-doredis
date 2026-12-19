@@ -1,0 +1,61 @@
+{
+  "measuredAt": "2026-12-19T09:59:38.760Z",
+  "target": "Cloudflare Workers + SQLite Durable Object",
+  "counts": {
+    "first": {
+      "rowsRead": 4,
+      "rowsWritten": 2,
+      "setAlarms": 1
+    },
+    "accepted": {
+      "rowsRead": 2,
+      "rowsWritten": 1,
+      "setAlarms": 0
+    },
+    "denied": {
+      "rowsRead": 1,
+      "rowsWritten": 0,
+      "setAlarms": 0
+    },
+    "24 requests": {
+      "rowsRead": 32,
+      "rowsWritten": 8,
+      "setAlarms": 0
+    },
+    "value miss": {
+      "rowsRead": 3,
+      "rowsWritten": 2,
+      "setAlarms": 0
+    },
+    "value hit": {
+      "rowsRead": 1,
+      "rowsWritten": 0,
+      "setAlarms": 0
+    },
+    "intervening write": {
+      "rowsRead": 5,
+      "rowsWritten": 2,
+      "setAlarms": 0
+    },
+    "16 concurrent misses": {
+      "rowsRead": 34,
+      "rowsWritten": 2,
+      "setAlarms": 0
+    },
+    "16 hits": {
+      "rowsRead": 16,
+      "rowsWritten": 0,
+      "setAlarms": 0
+    },
+    "loader recovery": {
+      "rowsRead": 5,
+      "rowsWritten": 2,
+      "setAlarms": 0
+    },
+    "binary": {
+      "rowsRead": 4,
+      "rowsWritten": 2,
+      "setAlarms": 0
+    }
+  }
+}

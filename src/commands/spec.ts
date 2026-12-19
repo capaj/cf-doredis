@@ -1,4 +1,5 @@
 import type { SqlStorage } from "../schema";
+import type { CacheFills } from "../cache";
 import type { Store } from "../store";
 import { NOT_FLOAT, NOT_INTEGER, fail } from "../errors";
 import type { Command, Reply } from "../types";
@@ -14,6 +15,7 @@ export interface ConnState {
 
 export interface Ctx {
   readonly store: Store;
+  readonly fills?: CacheFills;
   readonly floatBits?: 64 | 113;
   readonly onWrite?: (name: string, argv: Command, reply: Reply) => void;
   readonly sql: SqlStorage;

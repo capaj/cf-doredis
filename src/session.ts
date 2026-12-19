@@ -1,4 +1,5 @@
 import { MAX_RESPONSE_BYTES, ProtocolError, RequestDecoder, encodeReply, sizeOf } from "./resp";
+import { CacheFills } from "./cache";
 import {
   dispatch,
   internalErrorFor,
@@ -531,6 +532,7 @@ const readAttachment = (raw: unknown): Attachment | null => {
 };
 
 export class SessionExecutor {
+  readonly fills = new CacheFills();
   readonly #host: Host;
   readonly #sessions = new WeakMap<Peer, Session>();
   readonly #closed = new WeakSet<Peer>();
@@ -806,6 +808,10 @@ export class SessionExecutor {
     name: string,
     argv: Command,
   ): Reply {
+    if (name === "cache.fill") {
+      session.queueDirty = true;
+      return error("ERR CACHE.FILL cannot be used in MULTI");
+    }
     if (spec === undefined) {
       const registered = registry.get(name);
       if (registered === undefined) {
@@ -906,7 +912,7 @@ export class SessionExecutor {
     this.#publications = publications;
     this.#publicationBudget = MAX_RESPONSE_BYTES;
     try {
-      this.#host.atomically(() => {
+      this.#atomically(() => {
         replies.length = 0;
         let remaining = MAX_RESPONSE_BYTES;
         for (const argv of queued) {
@@ -961,33 +967,56 @@ export class SessionExecutor {
     }
     const ctx = {
       store: this.#host.store,
+      fills: this.fills,
       sql: this.#host.sql,
       now,
       conn: session.conn,
       commands: registry,
-      onWrite: (name: string, args: Command, reply: Reply) => {
-        if (this.#watchersExist !== false && this.#mutated(name, args, reply)) this.#touchWatchers(name, args);
-      },
+      onWrite: (name: string, args: Command, reply: Reply) => this.#onWrite(name, args, reply),
     };
     const run = () => {
       const reply = dispatch(ctx, argv);
-      if (spec?.write && this.#watchersExist !== false && reply.kind !== "error" && this.#mutated(name, argv, reply)) {
-        this.#touchWatchers(name, argv);
-      }
+      if (spec?.write) this.#onWrite(name, argv, reply);
       if (session.conn.closeAfterReply) session.closing = true;
       return reply;
     };
     if (insideTransaction) return run();
     try {
       const readOnly = !this.#tier && (name === "get" || name === "mget" || name === "ping");
-      return readOnly ? run() : this.#host.atomically(run);
+      return readOnly ? run() : this.#atomically(run);
     } catch (cause) {
       this.#host.store.rollback();
       return internalErrorFor(cause);
     }
   }
 
+  #atomically<T>(run: () => T): T {
+    if (!this.fills.size) return this.#host.atomically(run);
+    let committed = false;
+    try {
+      const result = this.#host.atomically(run);
+      committed = true;
+      return result;
+    } finally {
+      this.fills.finish(committed);
+    }
+  }
+
+  #onWrite(name: string, argv: Command, reply: Reply) {
+    if (reply.kind === "error" || (!this.fills.size && this.#watchersExist === false)) return;
+    const changed = this.#mutated(name, argv, reply);
+    if (this.fills.size && (changed || name === "del" || name === "unlink")) {
+      this.fills.invalidate(FLUSH_COMMANDS.has(name) ? null : keysOf(argv));
+    }
+    if (changed && this.#watchersExist !== false) this.#touchWatchers(name, argv);
+  }
+
   #mutated(name: string, argv: Command, reply: Reply): boolean {
+    if (name === "ratelimit" || name === "getorset" || name === "cache.fill") {
+      if (name === "cache.fill" && decodeUtf8(argv[2]!).toLowerCase() !== "commit") return false;
+      const flag = reply.kind === "array" && reply.value[0];
+      return !!flag && flag.kind === "integer" && flag.value === 1n;
+    }
     if (name === "set") {
       const flags = argv.slice(3).map((arg) => decodeUtf8(arg).toUpperCase());
       if (flags.includes("GET")) return flags.includes("NX") ? reply.kind === "null" :

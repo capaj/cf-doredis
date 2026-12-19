@@ -46,6 +46,30 @@ bun --env-file=.dev.vars -e '
 
 Set `transport: "rest"` to use HTTP. A stock `@upstash/redis` client can use the base URL `http://127.0.0.1:1337/db/demo` with the same token and `retry: false`. For `redis-cli`, start a loopback TCP bridge with `bun --env-file=.dev.vars shim/tcp-shim.ts --upstream 'http://127.0.0.1:1337/connect?db=demo' --port 16379` and run `redis-cli -p 16379 GET page`. The bridge authenticates upstream on behalf of every local TCP client. Keep its port private.
 
+## Native rate limiting and caching
+
+An application Worker can call these methods directly through a typed Durable Object binding. Export `RedisDO` from the Worker entrypoint and use the `DATABASE` binding and SQLite migration in [wrangler.jsonc](wrangler.jsonc). For an existing object, follow the [binding guide](bench/embedded/README.md#use-the-binding-in-an-app) to keep the same namespace. The binding is trusted and bypasses HTTP authentication.
+
+```ts
+import { RedisDO } from "./src/do"
+export { RedisDO }
+
+type Env = { DATABASE: DurableObjectNamespace<RedisDO> }
+
+async function catalog(env: Env, userId: string, loadCatalog: () => Promise<string[]>) {
+  const db = env.DATABASE.getByName("shop")
+  const quota = await db.rateLimit("catalog:limit:" + userId, { limit: 60, windowMs: 60_000 })
+  if (!quota.success) {
+    const seconds = Math.max(1, Math.ceil((quota.reset - Date.now()) / 1000))
+    return new Response("Too many requests", { status: 429, headers: { "Retry-After": String(seconds) } })
+  }
+  const items = await db.getOrSet("catalog:public", loadCatalog, { ex: 300 })
+  return Response.json(items)
+}
+```
+
+Each user has a fixed window starting with their first accepted call. The public catalog is shared. Include the tenant, user and relevant query parameters in cache keys for personalized responses. The [TypeScript SDK](sdk/README.md#native-rate-limits-and-cache-fills) exposes both methods over WebSockets and REST. See [measured write counts](TECHNICAL.md#native-rate-limits-and-cache-fills).
+
 ## Deploy an isolated test database
 
 Authenticate Wrangler to your own Cloudflare account. Use a fresh Worker name and **a new namespace**. No R2, dashboard, billing or control plane is required. The provided [configuration](wrangler.jsonc) migrates a new SQLite class. It refuses to open upstream split string tables. Never point it at legacy data without a verified export and restore.

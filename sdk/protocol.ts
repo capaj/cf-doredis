@@ -12,6 +12,7 @@ export class TransportError extends Error {
 export type Call = {
   args: readonly unknown[];
   binary: boolean;
+  map?: (value: unknown) => unknown;
 };
 
 const encoder = new TextEncoder();
@@ -22,7 +23,7 @@ const reserved = new Set([
   "subscribe", "unsubscribe", "psubscribe", "punsubscribe", "client", "select", "auth",
 ]);
 
-function stringify(value: unknown): string {
+export function stringify(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "bigint") return value.toString();
   if (typeof value === "number") {
@@ -133,7 +134,12 @@ function parse(value: unknown): unknown {
 }
 
 export function deserialize(call: Call, raw: unknown, automatic: boolean): unknown {
-  if (call.binary || raw instanceof RedisError) return raw;
+  if (raw instanceof RedisError) return raw;
+  const value = call.binary ? raw : decode(call, raw, automatic);
+  return call.map ? call.map(value) : value;
+}
+
+function decode(call: Call, raw: unknown, automatic: boolean): unknown {
   const value = strings(raw);
   if (!automatic) return value;
   if (Array.isArray(value)) {

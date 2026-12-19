@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Expiry, GC_BATCH } from "../src/expiry";
 import { SessionExecutor } from "../src/session";
 import { Store } from "../src/store";
-import { encodeUtf8 } from "../src/types";
+import { array, bulk, decodeUtf8, encodeUtf8, integer, type Reply } from "../src/types";
 import { FakeSqlStorage } from "./sqlite-adapter";
 
 class Alarms {
@@ -39,6 +39,86 @@ async function start(sql = new FakeSqlStorage(), alarms = new Alarms()) {
   }
   return {store, sql, alarms, expiry, run, fire};
 }
+
+test("weighted limits persist across restarts, share one deadline and deny without mutations", async () => {
+  const {run, sql, alarms} = await start();
+  const changes = () => sql.db.query("SELECT total_changes()").values()[0]![0];
+  const result = (...values: number[]) => array(values.map(integer));
+  expect(await run(4, "RATELIMIT", "ip", "5", "100", "3")).toEqual(result(1, 5, 2, 104));
+  const fresh = await start(sql, alarms);
+  const before = changes();
+  expect(await fresh.run(20, "RATELIMIT", "ip", "5", "9999", "3")).toEqual(result(0, 5, 2, 104));
+  expect(await fresh.run(21, "GET", "ip")).toEqual(bulk("3"));
+  expect(await fresh.run(21, "PTTL", "ip")).toEqual(integer(83));
+  expect(changes()).toBe(before);
+  expect(await fresh.run(102, "RATELIMIT", "ip", "5", "100", "2")).toEqual(result(1, 5, 0, 104));
+  expect(await fresh.run(103, "RATELIMIT", "ip", "5", "100")).toEqual(result(0, 5, 0, 104));
+  expect(await fresh.run(104, "RATELIMIT", "ip", "5", "200")).toEqual(result(1, 5, 4, 304));
+  expect(alarms.writes).toBe(1);
+  expect(await fresh.fire(1000)).toBe(1);
+  expect(alarms.at).toBeNull();
+});
+
+test("native commands validate wire arguments before mutating counters or cached data", async () => {
+  const {run, alarms} = await start();
+  for (const args of [
+    ["0", "100"], ["01", "100"], ["1", "-1"], ["2", "100", "3"], ["2", "1", "1", "x"],
+    ["9007199254740992", "1"], ["1", "8640000000000000"], ["1", "1", "1.5"],
+  ]) expect((await run(10, "RATELIMIT", "k", ...args)).kind).toBe("error");
+  for (const args of [["EX", "0"], ["PXAT", "20"], ["EX", "1", "NX"], ["GET"], ["EX", "PX"]]) {
+    expect((await run(10, "GETORSET", "k", "x", ...args)).kind).toBe("error");
+  }
+  expect((await run(10, "GET", "k")).kind).toBe("null");
+  expect(alarms.writes).toBe(0);
+  await run(10, "SET", "k", "1");
+  expect((await run(10, "RATELIMIT", "k", "2", "10")).kind).toBe("error");
+  for (const text of ["-1", "abc", "9007199254740992"]) {
+    await run(10, "SET", "k", text, "PX", "20");
+    expect((await run(10, "RATELIMIT", "k", "2", "10")).kind).toBe("error");
+    expect(await run(10, "GET", "k")).toEqual(bulk(text));
+  }
+  await run(10, "HSET", "hash", "a", "1");
+  for (const args of [["RATELIMIT","hash","1","1"], ["GETORSET","hash","v"], ["CACHE.FILL","hash","CLAIM","10"]]) {
+    const reply = await run(10, ...args);
+    expect(reply.kind === "error" && reply.value.startsWith("WRONGTYPE")).toBe(true);
+  }
+});
+
+test("cache hit preserves the original deadline, including empty payloads and unswept expiration", async () => {
+  const {run, alarms} = await start();
+  expect(await run(10, "GETORSET", "k", "", "PX", "5")).toEqual(array([integer(1), bulk("")]));
+  expect(await run(11, "GETORSET", "k", "other", "EX", "100")).toEqual(array([integer(0), bulk("")]));
+  expect(await run(12, "PTTL", "k")).toEqual(integer(3));
+  expect(await run(15, "GETORSET", "k", "fresh")).toEqual(array([integer(1), bulk("fresh")]));
+  expect(await run(16, "PTTL", "k")).toEqual(integer(-1));
+  expect(alarms.writes).toBe(1);
+});
+
+function token(reply: Reply): string {
+  if (reply.kind !== "array" || reply.value[1]?.kind !== "bulk") throw Error("Expected a lease token");
+  expect(reply.value[0]).toEqual(integer(1));
+  return decodeUtf8(reply.value[1].value);
+}
+
+test("leases are transient, expire exactly and cannot resurrect deleted keys", async () => {
+  const {run, sql, alarms} = await start();
+  const claim = (at: number) => run(at, "CACHE.FILL", "k", "CLAIM", "100");
+  const first = token(await claim(1));
+  expect(await claim(100)).toEqual(array([integer(2), integer(1)]));
+  const second = token(await claim(101));
+  expect(await run(102, "CACHE.FILL", "k", "RELEASE", first)).toEqual(integer(0));
+  expect((await run(102, "CACHE.FILL", "k", "COMMIT", first, "stale")).kind).toBe("error");
+  expect(await claim(102)).toEqual(array([integer(2), integer(99)]));
+  const fresh = await start(sql, alarms);
+  expect((await fresh.run(103, "CACHE.FILL", "k", "COMMIT", second, "old")).kind).toBe("error");
+  for (const args of [["DEL", "k"], ["UNLINK", "k"], ["FLUSHDB"], ["FLUSHALL"]]) {
+    const lease = token(await fresh.run(104, "CACHE.FILL", "k", "CLAIM", "50"));
+    await fresh.run(105, ...args);
+    expect((await fresh.run(106, "CACHE.FILL", "k", "COMMIT", lease, "late")).kind).toBe("error");
+  }
+  expect(alarms.writes).toBe(0);
+  expect((await fresh.run(107, "GET", "k")).kind).toBe("null");
+});
 
 test("fresh schema omits tiering, normal GET hides a stale row without mutating it", async () => {
   const {run, sql, alarms, store} = await start();

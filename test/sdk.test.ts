@@ -75,6 +75,69 @@ function fixture() {
 }
 
 for (const transport of ["websocket", "rest"] as const) {
+  test(`${transport} batches native limits and conditional fills without changing raw replies`, async () => {
+    const { client } = fixture();
+    const redis = client({ transport });
+    const quota = { limit: 3, windowMs: 60_000 };
+    const page = { count: 3 };
+    const [first, cached, second] = await Promise.all([
+      redis.rateLimit("ip", { ...quota, cost: 2 }),
+      redis.getOrSet("page", page, { ex: 60 }),
+      redis.rateLimit("ip", { ...quota, cost: 2 }),
+    ]);
+    expect(redis.stats.messages).toBe(1);
+    expect(first).toEqual({ success: true, limit: 3, remaining: 1, reset: expect.any(Number) });
+    expect(cached).toEqual(page);
+    expect(second).toEqual({ ...first, success: false });
+    const ttl = await redis.pttl("page");
+    const raw = client({ transport, automaticDeserialization: false });
+    expect(await raw.pipeline().getOrSet("page", "other", { px: 500 })
+      .rateLimit("ip", quota).get("page").exec()).toEqual([
+        JSON.stringify(page), { ...first, remaining: 0 }, JSON.stringify(page),
+      ]);
+    expect(await raw.getOrSet("page", () => "unused")).toBe(JSON.stringify(page));
+    const after = await redis.pttl("page");
+    expect(after).toBeLessThanOrEqual(ttl);
+    expect(after).toBeGreaterThan(500);
+    expect(await redis.multi().getOrSet("val", false).getOrSet("val", true)
+      .rateLimit("ip", quota).command(["GETORSET", "val", 42]).exec())
+      .toEqual([false, false, { ...first, success: false, remaining: 0 }, [0, false]]);
+    expect(await redis.command(["RATELIMIT", "ip", 3, 60_000])).toEqual([0, 3, 0, first.reset]);
+    expect(await redis.ttl("val")).toBe(-1);
+  });
+
+  test(`${transport} keeps errors per operation and skips loaders for hits and wrong types`, async () => {
+    const redis = fixture().client({ transport });
+    await redis.hset("h", { field: 1 });
+    const wrong = { error: expect.stringContaining("WRONGTYPE") };
+    expect(await redis.multi().getOrSet("h", 1).rateLimit("h", { limit: 5, windowMs: 1000 })
+      .getOrSet("nil", null).exec({ keepErrors: true })).toEqual([wrong, wrong, { result: null }]);
+    const fail = (): string => { throw new Error("Unwanted loader"); };
+    await expect(redis.getOrSet("h", fail)).rejects.toThrow("WRONGTYPE");
+    expect(await redis.getOrSet("nil", fail)).toBeNull();
+    expect(await redis.getOrSet("empty", () => "")).toBe("");
+    expect(await redis.getOrSet("empty", fail)).toBe("");
+    expect(await redis.getOrSet("bin", () => "🌱", { binary: true })).toEqual(new TextEncoder().encode("🌱"));
+    expect(await redis.getOrSet("bin", fail, { binary: true })).toEqual(new TextEncoder().encode("🌱"));
+  });
+
+  test(`${transport} never replays a limit or cache commit after a lost reply`, async () => {
+    const { client, control } = fixture();
+    const redis = client({ transport });
+    const quota = { limit: 2, windowMs: 60_000 };
+    control.dropReply = true;
+    await expect(redis.rateLimit("ip", quota)).rejects.toMatchObject({ executionUnknown: true });
+    control.dropReply = false;
+    expect((await redis.rateLimit("ip", quota)).success).toBe(true);
+    await expect(redis.getOrSet("answer", () => {
+      control.dropReply = true;
+      return 42;
+    })).rejects.toMatchObject({ executionUnknown: true });
+    control.dropReply = false;
+    expect(await redis.get<number>("answer")).toBe(42);
+    expect(redis.stats.commands).toBe(5);
+  });
+
   test(`${transport} pipelines concurrent requests and keeps individual errors ordered`, async () => {
     const { client, control } = fixture();
     const redis = client({ transport });
@@ -177,6 +240,121 @@ for (const transport of ["websocket", "rest"] as const) {
     expect(redis.stats.messages).toBe(transport === "rest" ? 6 : 4);
   });
 }
+
+test("validates limits and cache options before invoking code or sending a command", async () => {
+  const redis = fixture().client();
+  for (const n of [0, -1, 0.1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    await expect(redis.rateLimit("ip", { limit: n, windowMs: 100 })).rejects.toThrow("limit");
+    await expect(redis.rateLimit("ip", { limit: 1, windowMs: n })).rejects.toThrow("windowMs");
+    await expect(redis.rateLimit("ip", { limit: 1, windowMs: 100, cost: n })).rejects.toThrow("cost");
+    await expect(redis.getOrSet("a", "bad", { px: n })).rejects.toThrow("px");
+  }
+  await expect(redis.rateLimit("ip", { limit: 1, windowMs: 100, cost: 2 })).rejects.toThrow("cost");
+  const load = () => { throw new Error("Unwanted loader"); };
+  await expect(redis.getOrSet("a", load, { ex: 1, px: 1 })).rejects.toThrow("ex and px");
+  await expect(redis.getOrSet("a", load, { leaseMs: 60_001 })).rejects.toThrow("leaseMs");
+  await expect(redis.getOrSet("a", load, { waitTimeoutMs: -1 })).rejects.toThrow("waitTimeoutMs");
+  await expect(redis.getOrSet("a", Promise.resolve("oops"))).rejects.toThrow("loader");
+  expect(() => redis.pipeline().getOrSet("a", load as unknown)).toThrow("loaders");
+  expect(redis.stats.commands).toBe(0);
+});
+
+test("WebSocket and REST coalesce concurrent loaders and enforce a shared quota", async () => {
+  const { client } = fixture();
+  const clients = [client(), client({ transport: "rest" })];
+  const apps = Array.from({ length: 20 }, (_, i) => clients[i % 2]!);
+  let loads = 0;
+  const values = await Promise.all(apps.map((redis) => redis.getOrSet("page", async () => {
+    const count = ++loads;
+    await Bun.sleep(20);
+    return { count };
+  }, { px: 3000 })));
+  expect(values).toEqual(Array(20).fill({ count: 1 }));
+  expect(loads).toBe(1);
+  expect(await apps[0]!.pttl("page")).toBeWithin(1, 3001);
+  const results = await Promise.all(apps.map((redis) => redis.rateLimit("ip", { limit: 7, windowMs: 60000 })));
+  expect(results.filter((r) => r.success)).toHaveLength(7);
+  expect(new Set(results.map((r) => r.reset)).size).toBe(1);
+});
+
+test("a failed, invalid or timed-out loader releases its claim and cannot commit later", async () => {
+  const redis = fixture().client();
+  const failure = new Error("origin failed");
+  await expect(redis.getOrSet("k", () => { throw failure; })).rejects.toBe(failure);
+  const opts = { waitTimeoutMs: 0 };
+  const interrupted = new TransportError("origin disconnected", true);
+  await expect(redis.getOrSet("k", async () => { throw interrupted; }, opts)).rejects.toBe(interrupted);
+  await expect(redis.getOrSet("k", () => undefined, opts)).rejects.toThrow("Invalid Redis argument");
+  let finish!: (value: string) => void;
+  const pending = new Promise<string>((resolve) => { finish = resolve; });
+  await expect(redis.getOrSet("k", () => pending, { ...opts, leaseMs: 30 })).rejects.toThrow("loader timed out");
+  expect(await redis.getOrSet("k", () => "fresh", opts)).toBe("fresh");
+  finish("stale");
+  await Bun.sleep(1);
+  expect(await redis.get("k")).toBe("fresh");
+});
+
+test("cache wait timeout and close stop work without starting another loader", async () => {
+  const { client } = fixture();
+  const redis = client();
+  const other = client({ transport: "rest" });
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  const loading = redis.getOrSet("k", () => {
+    entered();
+    return new Promise<string>(() => {});
+  });
+  await started;
+  const fail = () => { throw new Error("Unwanted loader"); };
+  await expect(other.getOrSet("k", fail, { waitTimeoutMs: 0 })).rejects.toThrow("wait timed out");
+  await expect(other.getOrSet("k", fail, { waitTimeoutMs: 25 })).rejects.toThrow("wait timed out");
+  redis.close();
+  await expect(loading).rejects.toBeInstanceOf(TransportError);
+  expect(redis.stats.commands).toBe(1);
+  expect(await other.get("k")).toBeNull();
+});
+
+test("a waiter can acquire an abandoned lease and the previous owner cannot commit", async () => {
+  const { client } = fixture();
+  const owner = client();
+  const waiter = client({ transport: "rest" });
+  const [claimed, token] = await owner.command<[number, string]>(["CACHE.FILL", "k", "CLAIM", 40]);
+  expect(claimed).toBe(1);
+  expect(await waiter.getOrSet("k", async () => {
+    await expect(owner.command(["CACHE.FILL", "k", "COMMIT", token, "stale"])).rejects.toThrow("lease lost");
+    return "fresh";
+  }, { waitTimeoutMs: 1000 })).toBe("fresh");
+  expect(await owner.get("k")).toBe("fresh");
+});
+
+test("an intervening write wins against a stale loader even if subsequently deleted", async () => {
+  const redis = fixture().client();
+  const other = async () => {
+    await redis.set("page", "fresh");
+    return "stale";
+  };
+  expect(await redis.getOrSet("page", other)).toBe("fresh");
+  await redis.del("page");
+  await expect(redis.getOrSet("page", async () => {
+    await other();
+    await redis.del("page");
+    return "stale";
+  })).rejects.toBeInstanceOf(RedisError);
+  expect(await redis.get("page")).toBeNull();
+});
+
+test("binary cache fills preserve bytes through both the eager and lazy API", async () => {
+  const { client } = fixture();
+  const redis = client();
+  const bytes = Uint8Array.of(0xff, 0, 0x80);
+  const opts = { binary: true } as const;
+  expect(await redis.getOrSet(bytes, () => bytes, opts)).toEqual(bytes);
+  expect(await redis.getOrSet(bytes, "ignored", opts)).toEqual(bytes);
+  expect(await redis.multi().getOrSet("bin", bytes, opts).getOrSet("bin", "ignored", opts).exec())
+    .toEqual([bytes, bytes]);
+  const rest = client({ transport: "rest" });
+  expect(await rest.getOrSet("bin", () => "ignored", opts)).toEqual(bytes);
+});
 
 test("binary keys and values survive framing and batching", async () => {
   const { client } = fixture();

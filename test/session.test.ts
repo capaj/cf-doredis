@@ -653,6 +653,49 @@ describe("protocol errors", () => {
 });
 
 describe("WATCH", () => {
+  test("native command no-ops and lease claims keep a watch clean, successful changes abort EXEC", async () => {
+    const world = new Fixture();
+    const peer = world.connect(), writer = world.connect();
+    const watch = () => world.send(peer, req("WATCH", "ip", "page", "miss"), req("MULTI"), req("PING"));
+    await world.send(writer, req("RATELIMIT", "ip", "1", "100"), req("GETORSET", "page", "original"));
+    await watch();
+    await world.send(writer, req("RATELIMIT", "ip", "1", "100"), req("GETORSET", "page", "ignored"));
+    const claim = await world.send(writer, req("CACHE.FILL", "miss", "CLAIM", "100"));
+    const token = claim.split("\r\n")[3]!;
+    expect(token).toHaveLength(36);
+    expect(await world.send(peer, req("EXEC"))).toBe("*1\r\n+PONG\r\n");
+    for (const command of [
+      req("RATELIMIT", "ip", "2", "100"),
+      req("CACHE.FILL", "miss", "COMMIT", token, "ok"),
+    ]) {
+      await watch();
+      await world.send(writer, command);
+      expect(await world.send(peer, req("EXEC"))).toBe("*-1\r\n");
+    }
+    await world.send(writer, req("DEL", "page"));
+    await watch();
+    await world.send(writer, req("GETORSET", "page", "new"));
+    expect(await world.send(peer, req("EXEC"))).toBe("*-1\r\n");
+  });
+
+  test("a failed transaction rolls back native writes and keeps the original fill claim", async () => {
+    const world = new Fixture();
+    const client = world.connect();
+    const claim = await world.send(client, req("CACHE.FILL", "miss", "CLAIM", "100"));
+    const token = claim.split("\r\n")[3]!;
+    await world.send(client, req("MULTI"), req("GETORSET", "miss", "new"), req("RATELIMIT", "ip", "1", "100"));
+    world.sql.interrupt(/INSERT INTO meta/, 1);
+    expect(await quietly(() => world.send(client, req("EXEC")))).toBe("-ERR internal error\r\n");
+    world.sql.recover();
+    expect(await world.send(client, req("EXISTS", "miss", "ip"))).toBe(":0\r\n");
+    expect(await world.send(client, req("CACHE.FILL", "miss", "COMMIT", token, "ok")))
+      .toBe("*2\r\n:1\r\n$2\r\nok\r\n");
+    await world.send(client, req("MULTI"), req("GETORSET", "another", "x"));
+    expect(await world.send(client, req("CACHE.FILL", "other", "CLAIM", "10"))).toContain("cannot be used in MULTI");
+    expect(await world.send(client, req("EXEC"))).toContain("EXECABORT");
+    expect(await world.send(client, req("EXISTS", "another"))).toBe(":0\r\n");
+  });
+
   test("a concurrent write aborts EXEC with a null reply", async () => {
     const world = new Fixture();
     const watcher = world.connect();

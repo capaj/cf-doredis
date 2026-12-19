@@ -435,7 +435,76 @@ const incrbyfloat: CommandSpec["handler"] = (ctx, argv) => {
   return bulk(rendered);
 };
 
+const positiveInt = (arg: Uint8Array, max = Number.MAX_SAFE_INTEGER): number => {
+  const n = Number(argI64(arg));
+  if (!Number.isSafeInteger(n) || n < 1 || n > max) fail(error("ERR positive integer out of range"));
+  return n;
+};
+
+const rateLimit: CommandSpec["handler"] = (ctx, argv) => {
+  if (argv.length > 5) return wrongArity("ratelimit");
+  const key = argv[1]!;
+  const limit = positiveInt(argv[2]!);
+  const windowMs = positiveInt(argv[3]!, Number(MAX_DEADLINE_MS) - ctx.now);
+  const cost = argv[4] ? positiveInt(argv[4], limit) : 1;
+  const row = liveRow(ctx, key);
+  if (row && row.type !== "string") return WRONGTYPE;
+  if (row && row.expire_at === null) return error("ERR rate limit counter requires a TTL");
+  const used = row ? Number(argI64(asBytes(row.val))) : 0;
+  if (!Number.isSafeInteger(used) || used < 0) return error("ERR invalid rate limit counter");
+  const reset = row?.expire_at ?? (ctx.now + windowMs);
+  const remaining = Math.max(0, limit - used);
+  const allowed = cost <= remaining;
+  if (allowed) {
+    const value = ascii(String(used + cost));
+    if (row) editInPlace(ctx, key, value);
+    else becomeString(ctx, key, value, "discard", reset);
+  }
+  return array([integer(allowed ? 1 : 0), integer(limit), integer(allowed ? remaining - cost : remaining), integer(reset)]);
+};
+
+const cacheInsert = (ctx: Ctx, argv: Command, token?: Uint8Array): Reply => {
+  const key = argv[1]!;
+  const from = token ? 4 : 2;
+  const value = argv[from]!;
+  let deadline = null;
+  if (argv.length !== from + 1) {
+    if (argv.length !== from + 3) return SYNTAX;
+    const opts = parseStringOptions(argv, from + 1, "set");
+    if (opts.unit !== "EX" && opts.unit !== "PX") return SYNTAX;
+    deadline = absoluteDeadline(opts, "getorset", ctx.now);
+  }
+  const current = readString(ctx, key);
+  if (current !== null) return array([integer(0), bulk(current)]);
+  if (token && !ctx.fills?.owns(key, token, ctx.now)) return error("ERR cache fill lease lost");
+  becomeString(ctx, key, value, "discard", deadline);
+  return array([integer(1), bulk(value)]);
+};
+
+const cacheFill: CommandSpec["handler"] = (ctx, argv) => {
+  const key = argv[1]!;
+  const action = upper(argv[2]!);
+  if (!ctx.fills || ctx.store.tiered) return error("ERR cache fills require local sessions");
+  if (action === "COMMIT" && argv.length >= 5) return cacheInsert(ctx, argv, argv[3]!);
+  if (argv.length !== 4) return SYNTAX;
+  if (action === "CLAIM") {
+    const ms = positiveInt(argv[3]!, 60_000);
+    const current = readString(ctx, key);
+    if (current !== null) return array([integer(0), bulk(current)]);
+    return ctx.fills.claim(key, ctx.now, ms);
+  }
+  if (action === "RELEASE") {
+    if (!ctx.fills.owns(key, argv[3]!, ctx.now)) return integer(0);
+    ctx.fills.invalidate([key]);
+    return integer(1);
+  }
+  return SYNTAX;
+};
+
 export const stringCommands: readonly CommandSpec[] = [
+  spec("ratelimit", -4, true, ONE_KEY, rateLimit),
+  spec("getorset", -3, true, ONE_KEY, cacheInsert),
+  spec("cache.fill", -4, true, ONE_KEY, cacheFill),
   spec("get", 2, false, ONE_KEY, get),
   spec("set", -3, true, ONE_KEY, set),
   spec("getset", 3, true, ONE_KEY, getset),

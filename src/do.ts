@@ -4,8 +4,25 @@ import { SessionExecutor } from "./session";
 import { Expiry, GC_BATCH } from "./expiry";
 import { handleRest } from "./rest";
 import { Meter } from "./meter";
-import { encodeUtf8 } from "./types";
+import { encodeUtf8, type Reply } from "./types";
 import type { MetaLayout, SqlStorage } from "./schema";
+import { deserialize, stringify, RedisError, type Call } from "../sdk/protocol";
+import {
+  getOrSetCall, rateLimitCall, loadCache,
+  type GetOrSetOptions, type RateLimitOptions, type RateLimitResult,
+} from "../sdk/native";
+
+type CacheValue = string | number | boolean | null | Uint8Array | object;
+
+function nativeResult(reply: Reply): unknown {
+  switch (reply.kind) {
+    case "array": return reply.value.map(nativeResult);
+    case "bulk": return reply.value;
+    case "integer": return Number(reply.value);
+    case "error": throw new RedisError(reply.value);
+    default: throw new Error("Unexpected native reply");
+  }
+}
 
 export interface Env {
   DATABASE: DurableObjectNamespace;
@@ -38,6 +55,29 @@ export class RedisDO extends DurableObject<Env> {
       beforeReply: () => this.expiry.flush(),
     });
     ctx.blockConcurrencyWhile(() => this.expiry.load());
+  }
+
+  async #native(call: Call) {
+    const argv = call.args.map(arg => arg instanceof Uint8Array ? arg : encodeUtf8(stringify(arg)));
+    const result = this.executor.request([argv], Date.now(), false);
+    await this.expiry.flush();
+    return deserialize(call, nativeResult(result.kind === "array" ? result.value[0]! : result), true);
+  }
+
+  async rateLimit(key: string | Uint8Array, options: RateLimitOptions): Promise<RateLimitResult> {
+    return await this.#native(rateLimitCall(key, options)) as RateLimitResult;
+  }
+
+  async getOrSet(
+    key: string | Uint8Array,
+    value: CacheValue | (() => CacheValue | Promise<CacheValue>),
+    options: GetOrSetOptions = {},
+  ): Promise<CacheValue> {
+    if (typeof value !== "function") return this.#native(getOrSetCall(key, value, options)) as Promise<CacheValue>;
+    const bytes = typeof key === "string" ? encodeUtf8(key) : key;
+    return loadCache(key, () => value(), options,
+      (args, binary) => this.#native({args, binary}), undefined,
+      ms => this.executor.fills.wait(bytes, ms)) as Promise<CacheValue>;
   }
 
   override async fetch(req: Request) {

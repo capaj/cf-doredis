@@ -104,8 +104,10 @@ export class Transport {
     }
   }
 
+  get signal() { return this.#abort.signal; }
+
   close(): void {
-    this.#abort.abort();
+    this.#abort.abort(new TransportError("Redis client disconnected", false));
     this.#abort = new AbortController();
     this.#disconnect("Redis client disconnected");
   }

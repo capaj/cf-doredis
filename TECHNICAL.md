@@ -17,7 +17,30 @@ The [benchmark guide](bench/README.md) describes the environment, limits, comman
 | [RESP](src/resp.ts), [types](src/types.ts) and key patterns | Missing bulk terminator validation and unbounded declarations. Some glob arguments underwent lossy UTF-8 conversion. Back-to-back frame handling could combine messages | Validate incoming bounds, keep patterns as bytes, serialize dispatch and frame consumption per socket |
 | [Worker](src/worker.ts) and [DO](src/do.ts) | Application provisioning, R2 and transport concerns were coupled. Authentication and multi-database isolation needed a clear boundary | Use a small native router, WebSocket upgrade or REST entry, and exactly one SQLite object per authorized database name |
 
-The registry has 124 command names and the session adds 12 with two overlaps, for 134 distinct names in the default build. This count includes limited commands and aliases. It is not a claim of full Redis parity. `HELLO` and RESP3 framing, Redis-compatible strings, hashes, lists, sets, sorted sets, keyspace operations, MULTI, WATCH and Pub/Sub are present. Only database index 0 is supported within a named object. Server administration, configuration, memory reporting, scan cursors, blocking commands, replication, cluster behavior, eviction and the scripting libraries differ from native Redis. See the [dispatcher](src/commands/index.ts), [server compatibility layer](src/commands/server.ts) and [session command list](src/session.ts).
+The registry has 127 command names and the session adds 12 with two overlaps, for 137 distinct names in the default build. This count includes limited commands, aliases and three cf-radish extensions. `HELLO` and RESP3 framing, Redis-compatible strings, hashes, lists, sets, sorted sets, keyspace operations, MULTI, WATCH and Pub/Sub are present. Only database index 0 is supported within a named object. Server administration, configuration, memory reporting, scan cursors, blocking commands, replication, cluster behavior, eviction and the scripting libraries differ from native Redis. See the [dispatcher](src/commands/index.ts), [server compatibility layer](src/commands/server.ts) and [session command list](src/session.ts).
+
+## Native rate limits and cache fills
+
+The [binding](src/do.ts), WebSocket and REST paths execute the same [string commands](src/commands/string.ts) against the same keys. Each fixed-window check runs in one synchronous SQLite transaction. Starting a window stores its deadline alongside the counter. Subsequent admissions update only the value. Denials perform no mutation. A ready-value cache insertion also fits in one transaction. See the [API guide](sdk/README.md#native-rate-limits-and-cache-fills) for units and failure behavior.
+
+A lazy fill has two short critical sections. First the object checks SQLite and reserves a miss with a random per-key token. The app supplies the value asynchronously outside the transaction. On commit the object reads the key again, returns a concurrent live value if present and otherwise checks ownership and deadline before inserting. Concurrent binding callers wait for a notification with a timeout. Remote SDK callers repeat the claim with bounded backoff while busy. Writes and explicit deletions invalidate pending claims after the enclosing transaction commits. A rollback preserves ownership. A cache hit or rate denial leaves WATCH clean.
+
+The [lease map](src/cache.ts) lives in memory. It has no heartbeat or alarm. Expiry is enforced on access and abandoned records can be reclaimed on demand. A lost lease may require reloading after hibernation, restart or timeout. This design trades exactly-once computation for zero coordination writes. Use loaders safe to run again. A slow binding callback can keep the object active while it waits. For a slow origin, measure duration alongside the extra request costs of an SDK claim and commit.
+
+**Deployed 2026-12-19.** [Cloudflare probe](bench/native.ts) on a fresh integer-layout database, one namespace, with [raw counter deltas](bench/results/native.json). Counts are totals across each row. The first call includes the session's initial WATCH check. A two-minute limiter deadline was scheduled first. Cache TTLs of four minutes shared that earlier wake.
+
+| Binding operation | SQLite rows read | SQLite rows written | Alarm schedules |
+| --- | ---: | ---: | ---: |
+| Open window | 4 | 2 | 1 |
+| Accept in existing window | 2 | 1 | 0 |
+| Deny | 1 | 0 | 0 |
+| 24 concurrent checks on a fresh key, 7 accepted | 32 | 8 | 0 |
+| Insert supplied value with TTL | 3 | 2 | 0 |
+| Hit on supplied value | 1 | 0 | 0 |
+| 16 concurrent misses, one loader invocation | 34 | 2 | 0 |
+| 16 subsequent hits, no loader invocations | 16 | 0 | 0 |
+
+These are request-path counters. A new earliest TTL can require a schedule. Later collection, connection setup, WATCH bookkeeping, object duration and the app's origin work are additional costs. The probe does not establish a monthly bill or a throughput limit. For a typical counter key the accepted count plus one estimates the window's SQL writes before cleanup. For a cache key the number of actual fills matters more than the number of callers.
 
 ## Storage and expiration
 

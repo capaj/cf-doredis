@@ -10,6 +10,29 @@ The [same-app benchmark](embedded/README.md) compares two deployed Workers calli
 
 The [D1 read replication benchmark](d1/README.md) compares the local cf-radish binding with D1 sessions from Ashburn and Frankfurt. [Timing tables](d1/results.md) include the database region, colo and primary or replica status reported for each group of queries.
 
+## Native rate-limit and cache probe
+
+Run `bun bench/native.ts` locally. This starts an isolated copy of the [probe Worker](native-worker.ts), drives the production `RedisDO` over binding RPC and checks the same keys through the SDK. The recovery test deliberately throws `test origin failure` in a callback. Wrangler can log this expected exception. The runner asserts the subsequent successful load and exits nonzero on any failed assertion.
+
+The [deployed measurements](results/native.json) are explained in the [technical report](../TECHNICAL.md#native-rate-limits-and-cache-fills). To repeat on a paid account, use a unique temporary name and your own workers.dev label in `SUBDOMAIN`. Set `CLOUDFLARE_ACCOUNT_ID` and authenticate Wrangler. Check the name is unused. Run the deployment block only once. The runner uses one fresh database per invocation, 24 concurrent limiter calls, two groups of 16 concurrent loader calls and eight separate Worker requests sharing one fill. It has no timed load loop. Use the record flag only to replace the saved sample.
+
+```sh
+umask 077
+mkdir -p .bench/native
+export DB="cf-radish-native-$(bun -e 'console.log(crypto.randomUUID().slice(0,8))')"
+printf 'https://%s.%s.workers.dev' "$DB" "${SUBDOMAIN:?}" > .bench/native/origin
+bun -e 'console.log(JSON.stringify({ RADISH_AUTH_TOKEN: crypto.randomUUID()+crypto.randomUUID() }))' > .bench/native/secrets.json
+bun run wrangler deploy -c bench/native.jsonc --name "$DB" --var RADISH_METRICS:1 --secrets-file .bench/native/secrets.json
+bun bench/native.ts --bounded --record
+```
+
+After testing, including on failure, remove only the temporary deployment you created. Verify the Worker and its namespace are gone.
+
+```sh
+bun run wrangler delete "${DB:?}"
+rm .bench/native/origin .bench/native/secrets.json
+```
+
 ## Local reference and probes
 
 ```sh

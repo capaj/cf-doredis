@@ -971,8 +971,11 @@ describe("server commands", () => {
 });
 
 describe("arity and key specs", () => {
-  test("every spec declares what Redis declares", () => {
+  test("core specs match Redis and the cf-radish extension contracts", () => {
     const expected: Readonly<Record<string, readonly [number, KeySpec]>> = {
+      ratelimit: [-4, ONE_KEY],
+      getorset: [-3, ONE_KEY],
+      "cache.fill": [-4, ONE_KEY],
       get: [2, ONE_KEY],
       set: [-3, ONE_KEY],
       getset: [3, ONE_KEY],
