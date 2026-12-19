@@ -146,3 +146,7 @@ Reproduce with the [quick start](README.md) and [benchmark guide](bench/README.m
 ## 2026-12-19 · Backups and recovery
 
 - Added [backup guidance](README.md#do-i-need-backups) for caches, rate limits and data that needs an independent copy. Verified the recovery window against Cloudflare's documentation and the export flags against the installed CLI. No database was exported or restored.
+
+## 2026-12-19 · Open-source verification
+
+- Verified the benchmark revision pins, the embedded Worker and the optional bridge. The current checkout passed TypeScript, 735 tests across 24 files, local workerd integration, the installed package check and the binding benchmark. Regenerated the Worker, regional and D1 summaries in check mode. No live benchmarks or deployments were needed.
