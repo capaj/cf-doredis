@@ -1,12 +1,13 @@
-import { checkLocation, lanes, regions, samples, trials, type Location, type Observation, type Region, type Row, type Run } from "./cases";
+import { checkPlacement, checkRpc, lanes, regions, samples, trials, type Placement, type Observation, type Region, type Run } from "./cases";
 
 const [action = "", target, flag, option] = Bun.argv.slice(2);
-const slot = option?.match(/^--regional=([0-9])$/)?.[1];
+const [, mode = "", slot = ""] = (option ?? "--shared=0").match(/^--(shared|regional)=([0-9])$/) ?? [];
+const regional = mode === "regional";
 const region = target as Region;
-const name = slot === undefined ? undefined : `${region}-${slot}`;
+const name = `${regional ? region : "shared"}-${slot}`;
 if (!regions.includes(region) || !["ready", "locate", "seed", "probe", "run", "clean"].includes(action) ||
-    flag !== "--bounded" || (slot === undefined && (option !== undefined || action === "locate"))) {
-  throw new Error("Provide action, region, --bounded and optionally --regional=0 through --regional=9");
+    flag !== "--bounded" || !mode || !slot) {
+  throw new Error("Provide action, region, --bounded and --shared=N or --regional=N for a slot from 0 to 9");
 }
 const dir = ".bench/duel/";
 const origin = (await Bun.file(dir + "origin").text()).trim();
@@ -14,9 +15,9 @@ const { BENCH_TOKEN } = await Bun.file(dir + "secrets.json").json();
 if (!BENCH_TOKEN || !/^https:\/\/cf-doredis-duel-[a-z0-9]{8}\.[a-z0-9-]+\.workers\.dev$/.test(origin)) {
   throw new Error("Expected an isolated workers.dev deployment");
 }
-async function invoke<T extends { region: Region } = Row>(path: string) {
+async function invoke<T extends { region: Region } = { region: Region }>(path: string) {
   const url = new URL("/" + path, origin);
-  if (slot !== undefined) url.searchParams.set("regional", slot);
+  url.searchParams.set(mode, slot);
   const res = await fetch(url, {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(20000),
     headers: { authorization: "Bearer " + BENCH_TOKEN },
@@ -30,13 +31,20 @@ async function invoke<T extends { region: Region } = Row>(path: string) {
   return { ...body, placement };
 }
 if (action === "probe") {
-  for (const trial of trials) console.log(await invoke(trial + "/0"));
+  for (const trial of trials) {
+    const row = await invoke<Observation>(trial + "/0");
+    console.log(row);
+    checkRpc(row);
+    if ([row.ms, ...(row.repeat ? [row.repeat] : [])].some(v => v.embedded === null || v.upstash === null)) {
+      throw new Error("Probe failed");
+    }
+  }
 } else if (action !== "run") {
   console.log(await invoke(action));
 } else {
   const ready = await invoke("ready");
-  const before = name ? await invoke<Location>("locate") : undefined;
-  if (before && name) checkLocation(before, region, name, ready.placement);
+  const before = await invoke<Placement>("locate");
+  checkPlacement(before, region, name, ready.placement, regional);
   const started = new Date();
   const observations: Observation[] = [];
   const missed: Run["missed"] = [];
@@ -48,10 +56,11 @@ if (action === "probe") {
       const index = Math.floor(n / trials.length);
       const trial = trials[(n + index) % trials.length]!;
       try {
-        const row = await invoke(trial + "/" + index);
+        const row = await invoke<Observation>(trial + "/" + index);
         if (row.placement !== ready.placement || row.trial !== trial || row.index !== index || row.name !== name) {
           throw new Error("Unexpected sample");
         }
+        checkRpc(row);
         observations.push(row);
         for (const values of [row.ms, ...(row.repeat ? [row.repeat] : [])]) {
           if (values.embedded === null || values.upstash === null) failed++;
@@ -65,12 +74,12 @@ if (action === "probe") {
   }));
   observations.sort((a, b) => a.index - b.index || trials.indexOf(a.trial) - trials.indexOf(b.trial));
   const finished = new Date();
-  const location = before ? { before, after: await invoke<Location>("locate") } : undefined;
+  const location = { before, after: await invoke<Placement>("locate") };
   const header = { region, started, finished, lanes, missed, location };
-  const path = `bench/results/duel-${name ? "regional-" : ""}${region}.json`;
+  const path = `bench/results/duel-${regional ? "regional-" : ""}${region}.json`;
+  console.log({ ...header, placement: ready.placement, invocations: observations.length, failed });
+  checkPlacement(location.after, region, name, ready.placement, regional);
+  if (missed.length || failed) throw new Error("Incomplete run");
   await Bun.write(path, JSON.stringify(header).slice(0, -1) + ',\n"observations":[\n' +
     observations.map(o => JSON.stringify(o)).join(",\n") + "\n]}\n");
-  console.log({ ...header, placement: ready.placement, invocations: observations.length, failed });
-  if (location && name) checkLocation(location.after, region, name, ready.placement);
-  if (missed.length || failed) process.exitCode = 1;
 }

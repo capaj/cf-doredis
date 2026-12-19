@@ -1,8 +1,8 @@
 import { Redis as Rest } from "@upstash/redis/cloudflare";
 
-export function rest(url: string, token: string) {
+export function rest(url: string, token: string, enableAutoPipelining = false) {
   return new Rest({
-    url, token, retry: false, enableAutoPipelining: false, automaticDeserialization: false,
+    url, token, retry: false, enableAutoPipelining, automaticDeserialization: false,
     enableTelemetry: false, signal: () => AbortSignal.timeout(5000),
   });
 }

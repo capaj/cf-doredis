@@ -4,7 +4,7 @@
 
 The [benchmark guide](bench/README.md) describes the environment, limits, commands and evidence files.
 
-The deployed measurements here predate the embedded-only default. The [new local benchmark](#embedded-rpc-sessions) covers the current RPC path.
+The [Ashburn and Frankfurt benchmark](bench/duel/README.md) compares the current embedded RPC client with Upstash REST from deployed Workers. The [local benchmark](#embedded-rpc-sessions) measures the client on workerd. The WebSocket and public REST results below predate the embedded-only default.
 
 ## Starting point and audit
 

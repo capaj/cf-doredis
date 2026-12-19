@@ -53,7 +53,7 @@ A Durable Object runs code on demand and has its own persistent storage. When yo
 
 **Each named database runs in one Cloudflare location.** By default, [your Worker runs near each visitor](https://developers.cloudflare.com/workers/configuration/placement/). Cloudflare picks a location for `main` on first use, usually near the Worker making that first call. A setup script that populates the database before the first visitor arrives can influence this choice.
 
-The Worker and database are *colocated* when they run in the same data center. Embedding cf-doredis doesn't guarantee that. In [our placement tests](bench/duel/README.md#how-placement-was-checked), a Worker in Frankfurt created three databases. Two reported Amsterdam and one reported Frankfurt.
+The Worker and database are *colocated* when they run in the same data center. Embedding cf-doredis doesn't guarantee that. In [our placement tests](bench/duel/README.md#how-placement-was-checked), a Worker in Ashburn created four databases. The first three reported Newark, Chicago and Newark. The fourth reported Ashburn.
 
 Once Cloudflare places `main` in Frankfurt, for example, a Worker in Virginia still sends every read and write to Frankfurt. That extra round trip adds latency. Using different names for different regions creates independent databases. cf-doredis doesn't sync them.
 
@@ -194,18 +194,33 @@ The rate-limit window already had the earliest expiry when the cache filled. An 
 
 ### Latency from deployed Workers
 
-**Placement made the biggest difference.** In Frankfurt, the median first GET took 102 ms with [one database shared across regions](bench/duel/results.md) and 5 ms with [a separate local database](bench/duel/regional.md). The two regional databases held independent copies of the test data. cf-doredis doesn't replicate them.
+**In both Ashburn runs, the second GET took 2 ms with cf-doredis and 5 ms with Upstash at the median.** First reads were close at 6–7 ms. Upstash had lower median latency for pipelines and writes with expiry.
 
-The table shows **p50 / p95 in milliseconds** with a local Durable Object in each region. Both Workers used one Upstash REST endpoint that resolved to US East. Ashburn gives the closer geographic comparison. The Frankfurt results include a transatlantic round trip to Upstash. We didn't test a Frankfurt Upstash replica.
+On 19 December 2026 we timed the current `Redis.fromBinding()` RPC client and the Upstash REST SDK inside the same deployed Worker. Each cell shows **p50 / p95 in milliseconds** across 128 pairs. The first GET opens the RPC session. The next GET reads a different key in the same request. Both GETs and SET EX use 256 B values. The eight GETs form one pipeline of 4 KiB values. The three linked GETs look up a session, then a user, then a profile.
 
-| Operation | Ashburn cf-doredis | Ashburn Upstash | Frankfurt cf-doredis | Frankfurt Upstash |
-| --- | ---: | ---: | ---: | ---: |
-| First GET, 256 B | 7 / 11 | 6 / 15 | 5 / 7 | 95 / 101 |
-| Second GET, another 256 B key | 3 / 5 | 5 / 11 | 2 / 3 | 95 / 100 |
-| Pipeline of eight 4 KiB GETs | 8 / 13 | 6 / 11 | 6 / 11 | 97 / 194 |
-| SET with expiry, 256 B | 15 / 18 | 6 / 13 | 21 / 23 | 95 / 111 |
+#### Both databases in Northern Virginia
 
-We timed 128 pairs per operation inside each Worker on 18 December 2026. The first GET was the first read in a handler, which could already be warm. These runs used an earlier binding via `stub.fetch`. Deployed latency for the current RPC client remains unmeasured. See the [method and raw results](bench/duel/README.md) for placement checks, outliers and reproduction steps.
+The Ashburn and Frankfurt Workers accessed [the same two databases](bench/duel/results.md). From Frankfurt, both first GETs took 97 ms at the median.
+
+| Worker | Database | First GET | Next GET | 8 GETs | SET EX | 3 linked GETs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Ashburn (IAD) | cf-doredis · Ashburn (IAD) | 7 / 13 | 2 / 5 | 8 / 22 | 27 / 31 | 12 / 26 |
+| Ashburn (IAD) | Upstash · N. Virginia (`us-east-1`) | 6 / 11 | 5 / 10 | 6 / 13 | 6 / 10 | 16 / 25 |
+| Frankfurt (FRA) | cf-doredis · Ashburn (IAD) | 97 / 112 | 93 / 107 | 112 / 121 | 116 / 125 | 282 / 296 |
+| Frankfurt (FRA) | Upstash · N. Virginia (`us-east-1`) | 97 / 125 | 97 / 100 | 98 / 191 | 98 / 107 | 291 / 315 |
+
+#### One cf-doredis database per Worker region
+
+We populated [two independent Durable Objects](bench/duel/regional.md). **From Frankfurt, a local object brought the first GET down to 7 ms.** Upstash still served the data from Virginia. We didn't test a Frankfurt Upstash replica. The two cf-doredis objects don't sync.
+
+| Worker | Database | First GET | Next GET | 8 GETs | SET EX | 3 linked GETs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Ashburn (IAD) | cf-doredis · Ashburn (IAD) | 6 / 10 | 2 / 4 | 8 / 14 | 16 / 19 | 10 / 19 |
+| Ashburn (IAD) | Upstash · N. Virginia (`us-east-1`) | 6 / 16 | 5 / 10 | 6 / 18 | 5 / 9 | 16 / 36 |
+| Frankfurt (FRA) | cf-doredis · Frankfurt (FRA) | 7 / 12 | 2 / 5 | 8 / 13 | 19 / 22 | 11 / 17 |
+| Frankfurt (FRA) | Upstash · N. Virginia (`us-east-1`) | 97 / 101 | 97 / 99 | 97 / 100 | 97 / 101 | 290 / 298 |
+
+All 4,096 pairs passed validation. Timings exclude the trip from the user to the Worker. The Workers and databases could already be warm. See [how we checked locations](bench/duel/README.md#how-placement-was-checked), the [raw samples and reproduction steps](bench/duel/README.md) and the full reports above for automatic pipelines, larger values and p99.
 
 ### Current RPC client on local workerd
 
@@ -218,7 +233,7 @@ With 256 B values, 200 sequential GETs took 7 ms and 100 pipelines of 16 GETs to
 | [Binding and network SDK](sdk/README.md) | API, batching, binary values, transactions and disconnect handling |
 | [Technical report](TECHNICAL.md) | Audit, architecture, measured results, correctness and remaining risks |
 | [Benchmarks](bench/README.md) | Reproduction instructions and raw measurements |
-| [Workers head-to-head](bench/worker/README.md) | Deployed cf-doredis and Upstash latency, placement and transport comparisons |
+| [Earlier six-location comparison](bench/worker/README.md) | Historical measurements of the bridge and Upstash REST |
 | [Embedded cf-doredis vs Upstash](bench/duel/README.md) | Ashburn and Frankfurt with a shared object and with an object in each Worker location |
 | [Embedded cf-doredis vs replicated D1](bench/d1/README.md) | Two Worker locations, two primary placements, verified replica and primary routes |
 | [Lua experiment](lua/README.md) | Optional Lua 5.1 Wasm worker, limits, rebuild and tests |

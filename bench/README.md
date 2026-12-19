@@ -4,7 +4,7 @@
 
 Run from the root of a Git checkout. Local benchmarks require no cloud credentials. The recorded host ran Linux x86-64 on a Ryzen 9 9900X, Bun 1.4.4, Node 24.2.0, Wrangler 4.175.0 and Miniflare 5.20261210.1. The Worker compatibility date is 2026-12-01. Use the lockfile. Do not mix local loopback latency with deployed latency.
 
-For **cf-doredis versus Upstash from deployed Cloudflare Workers**, see the [six-location reproduction guide](worker/README.md) and [paired results](worker/results.md). The other remote drivers in this guide use a Bun client and answer a different question.
+For **cf-doredis RPC versus Upstash REST from deployed Cloudflare Workers**, start with the [Ashburn and Frankfurt benchmark](duel/README.md). It records Worker execution, the Durable Object location and the Upstash serving and primary regions for [shared](duel/results.md) and [regional](duel/regional.md) databases. The [earlier six-location benchmark](worker/README.md) covers the bridge.
 
 The [same-app benchmark](embedded/README.md) compares two deployed Workers calling one shared cf-doredis object. It isolates the effect of packaging, public REST, direct bindings and moving dependent reads into a single method.
 

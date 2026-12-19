@@ -1,9 +1,14 @@
-import { BenchmarkDB, locationCodes } from "./location";
+import { Redis, RedisDO } from "../../src/index";
+import { locationCodes } from "./location";
 import { fixtures } from "../worker/cases";
-import { direct, rest } from "../worker/clients";
-import { pair, samples, trials, type Region, type Row, type Timing, type Trial } from "./cases";
+import { rest } from "../worker/clients";
+import { memberRegions, pair, samples, trials, type Region, type Row, type Timing, type Trial } from "./cases";
 
-export { BenchmarkDB };
+export class BenchmarkDB extends RedisDO {
+  async locate() {
+    return locationCodes();
+  }
+}
 
 type Env = {
   DATABASE: DurableObjectNamespace<BenchmarkDB> & DurableObjectNamespace;
@@ -15,7 +20,16 @@ type Env = {
 };
 
 const ttl = 1800;
-const script = "local k=KEYS[1] for i=1,3 do k=redis.call('GET',k) end return k";
+
+async function locateUpstash(env: Env) {
+  const res = await fetch(env.UPSTASH_URL, {
+    method: "POST", redirect: "manual", signal: AbortSignal.timeout(5000),
+    headers: { authorization: "Bearer " + env.UPSTASH_TOKEN, "content-type": "application/json" },
+    body: JSON.stringify(["INFO"]),
+  });
+  if (!res.ok) throw new Error("Upstash location probe failed");
+  return memberRegions((await res.json() as {result: string}).result);
+}
 
 function dataset(prefix: string) {
   const small = fixtures(prefix, 256);
@@ -42,30 +56,35 @@ export default {
     const ingress = String(request.cf?.colo ?? "unknown");
     const region = env.REGION;
     if (path === "/ready") return Response.json({ ingress, region });
-    const slot = url.searchParams.get("regional");
-    if (slot !== null && !/^[0-9]$/.test(slot)) return new Response(null, { status: 400 });
-    const name = slot === null ? "default" : `${region}-${slot}`;
-    if (path === "/locate" && slot !== null) {
-      const locationHint = region === "us-east-1" ? "enam" : "weur";
+    const regional = url.searchParams.has("regional");
+    const slot = url.searchParams.get(regional ? "regional" : "shared");
+    if (!slot || !/^[0-9]$/.test(slot)) return new Response(null, { status: 400 });
+    const name = `${regional ? region : "shared"}-${slot}`;
+    if (path === "/locate") {
+      const locationHint = !regional || region === "us-east-1" ? "enam" : "weur";
       const stub = env.DATABASE.getByName(name, Number(slot) % 2 ? { locationHint } : {});
-      const [worker, object] = await Promise.all([locationCodes(), stub.locate()]);
-      return Response.json({ region, ingress, name, worker, object });
+      const [worker, object, upstash] = await Promise.all([locationCodes(), stub.locate(), locateUpstash(env)]);
+      return Response.json({ region, ingress, name, worker, object, upstash });
     }
-    const db = direct(env.DATABASE, name);
-    const redis = rest(env.UPSTASH_URL, env.UPSTASH_TOKEN);
-    const prefix = slot === null ? env.PREFIX : env.PREFIX + ":" + region;
+    using db = Redis.fromBinding(env.DATABASE.getByName(name), { automaticDeserialization: false, timeoutMs: 5000 });
+    const redis = rest(env.UPSTASH_URL, env.UPSTASH_TOKEN, path.startsWith("/auto/"));
+    const prefix = env.PREFIX + ":" + name;
     const { small, medium, large, chain, writeKey, seed } = dataset("{" + prefix + "}");
-    if (path === "/seed" && (region === "us-east-1" || slot !== null)) {
+    if (path === "/seed" && (region === "us-east-1" || regional)) {
       const pipeline = redis.pipeline();
-      for (const { key, value } of seed) pipeline.set(key, value, { ex: ttl, nx: true });
-      const local = await db.send(seed.map(({ key, value }) => ["SET", key, value, "EX", ttl, "NX"]));
+      const rpc = db.pipeline();
+      for (const { key, value } of seed) {
+        rpc.set(key, value, { ex: ttl, nx: true });
+        pipeline.set(key, value, { ex: ttl, nx: true });
+      }
+      const local = await rpc.exec();
       const remote = await pipeline.exec();
       const ok = [local, remote].every(replies => replies.length === seed.length && replies.every(v => v === "OK"));
       return Response.json({ region, ok, keys: seed.length }, { status: ok ? 200 : 502 });
     }
     if (path === "/clean") {
       const keys = seed.map(r => r.key);
-      const [embedded] = await db.send([["DEL", ...keys]]);
+      const embedded = await db.del(...keys);
       return Response.json({ region, embedded, upstash: await redis.del(...keys) });
     }
     const match = /^\/([a-z0-9]+)\/(\d{1,3})$/.exec(path);
@@ -73,7 +92,7 @@ export default {
     const index = Number(match?.[2]);
     if (!trials.includes(trial) || !(index < samples)) return new Response(null, { status: 404 });
     const i = index % small.length;
-    const row: Row = { index, trial, ingress, region, ms: blank(), ...(slot !== null && { name }) };
+    const row: Row = { index, trial, ingress, region, ms: blank(), name };
     if (trial === "get") row.repeat = blank();
     for (const provider of pair(index, trial)) {
       const embedded = provider === "embedded";
@@ -82,20 +101,23 @@ export default {
       const start = performance.now();
       try {
         let ok: boolean;
-        if (trial === "batch") {
-          const pipeline: { get(k: string): unknown; exec(): Promise<unknown[]> } = client.pipeline();
-          for (const r of large) pipeline.get(r.key);
-          const answers = await pipeline.exec();
+        if (trial === "batch" || trial === "auto") {
+          let answers: unknown[];
+          if (trial === "auto") {
+            answers = await Promise.all(large.map(r => client.get(r.key)));
+          } else {
+            const pipeline: { get(k: string): unknown; exec(): Promise<unknown[]> } = client.pipeline();
+            for (const r of large) pipeline.get(r.key);
+            answers = await pipeline.exec();
+          }
           ok = answers.length === large.length && answers.every((v, j) => v === large[j]!.value);
         } else if (trial === "set") {
           ok = await client.set(writeKey(i), item.value, { ex: ttl }) === "OK";
         } else if (trial === "chain") {
-          const key = chain[i]!.session;
-          const answer = embedded ? await env.DATABASE.getByName(name).lookup(key, 3)
-            : await redis.eval(script, [key], []);
-          ok = answer === item.value;
-        } else if (trial === "rpc" && embedded) {
-          ok = await env.DATABASE.getByName(name).lookup(item.key, 1) === item.value;
+          const link = chain[i]!;
+          const user = await client.get<string>(link.session);
+          const profile = user === link.user && await client.get<string>(user);
+          ok = profile === link.profile && await client.get(profile) === item.value;
         } else {
           ok = await client.get(item.key) === item.value;
         }
@@ -109,6 +131,7 @@ export default {
         continue;
       }
     }
-    return Response.json(row, { headers: { "cache-control": "no-store" } });
+    const autoPipelines = trial === "auto" ? Reflect.get(redis, "pipelineCounter") : undefined;
+    return Response.json({ ...row, rpc: db.stats, autoPipelines }, { headers: { "cache-control": "no-store" } });
   },
 } satisfies ExportedHandler<Env>;

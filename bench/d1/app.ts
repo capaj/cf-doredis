@@ -1,10 +1,15 @@
-import { BenchmarkDB, locationCodes } from "../duel/location";
+import { locationCodes } from "../duel/location";
+import { BenchmarkDB as EmbeddedDB } from "../embedded/owner";
 import { samples, type Region } from "../duel/cases";
 import { fixtures } from "../worker/cases";
 import { direct } from "../worker/clients";
 import { d1First, plan, type Route, type Row, type Timing, type Trial } from "./cases";
 
-export { BenchmarkDB };
+export class BenchmarkDB extends EmbeddedDB {
+  async locate() {
+    return locationCodes();
+  }
+}
 
 type Env = {
   DATABASE: DurableObjectNamespace<BenchmarkDB> & DurableObjectNamespace;
