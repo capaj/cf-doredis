@@ -12,3 +12,8 @@ export type Burst = { remaining: number[]; denied: number; used: number; reset: 
 export const cacheTrials = ["value", "valueStrict", "loader", "loaderStrict", "hit", "hitStrict"] as const;
 export type CacheTrial = typeof cacheTrials[number];
 export type CacheRow = Record<CacheTrial, {ms: number; syncMs: number; reset: number; calls: number}>;
+
+export const stringTrials = ["set", "setStrict", "ttl", "ttlStrict", "incr", "incrStrict"] as const;
+export type StringTrial = typeof stringTrials[number];
+export type StringRow = Record<StringTrial, {ms: number; syncMs: number; reset: number | null; count: number | null}>;
+export type Increments = { replies: number[]; stored: number };

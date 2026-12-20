@@ -21,6 +21,22 @@ export default {
     const db = stub();
     const cache = {ex: 240};
     switch (pathname.slice(5)) {
+      case "writes":
+      case "writes-strict": {
+        using redis = Redis.fromBinding(db);
+        const key = pathname.slice(5), strict = key === "writes-strict";
+        return Response.json(await Promise.all([redis.set(key, 41, {strict}), redis.incr(key, {strict}), redis.get(key)]));
+      }
+      case "writes-mixed": {
+        using redis = Redis.fromBinding(db);
+        return Response.json(await redis.pipeline().incr("writes", {strict: true})
+          .set("writes", 50, {strict: true, get: true}).incr("writes").get("writes").exec());
+      }
+      case "rewrite": {
+        using redis = Redis.fromBinding(db);
+        return Response.json(await redis.pipeline().set("refresh", 1, {ex: 300})
+          .set("refresh", 2, {get: true, ex: 600}).get("refresh").exec());
+      }
       case "session": {
         using redis = Redis.fromBinding(db);
         const [ok, id, quota] = await Promise.all([

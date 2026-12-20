@@ -75,6 +75,20 @@ function fixture() {
 }
 
 for (const transport of ["websocket", "rest"] as const) {
+  test(`${transport} accepts strict SET and INCR across single commands, pipelines and transactions`, async () => {
+    const redis = fixture().client({transport});
+    expect(await redis.set("counter", 10, {strict: true, ex: 120, nx: true})).toBe("OK");
+    expect(await redis.incr("counter", {strict: true})).toBe(11);
+    expect(await redis.pipeline().set("counter", 20, {strict: false, get: true, keepTtl: true})
+      .incr("counter", {strict: true}).get("counter").exec()).toEqual([11, 21, 21]);
+    expect(await redis.ttl("counter")).toBeGreaterThan(110);
+    expect(await redis.multi().set("counter", 0, {strict: true}).incr("counter", {strict: true})
+      .incr("counter").exec()).toEqual(["OK", 1, 2]);
+    expect(() => redis.set("k", "v", {strict: 0 as never})).toThrow(TypeError);
+    expect(() => redis.incr("k", {strict: "false" as never})).toThrow(TypeError);
+    expect(await redis.get("k")).toBeNull();
+  });
+
   test(`${transport} batches native limits and conditional fills without changing raw replies`, async () => {
     const { client } = fixture();
     const redis = client({ transport });

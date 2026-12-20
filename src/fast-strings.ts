@@ -10,24 +10,24 @@ const MAX_KEY_BYTES = 1500;
 type Storage = {
   kv: SyncKvStorage;
   put(entries: Record<string, unknown>, options: {allowUnconfirmed: true}): Promise<void>;
+  delete(keys: string[], options: {allowUnconfirmed: true}): Promise<number>;
   sync(): Promise<void>;
 };
-type Counter = { used: number; reset: number; value?: never };
-export type FastValue = Counter | { value: Uint8Array; reset: number | null; used?: never };
-export type CacheWrite = "start" | "replaceExpiredSql";
-export type CacheCheck = { mode: "hit"; value: Uint8Array } | { mode: CacheWrite };
-export type LimitCheck =
-  | { mode: "increment"; counter: Counter }
-  | { mode: CacheWrite; counter?: never };
-export type FastWrite = LimitCheck["mode"] | "confirm";
+type Counter = { used: number; reset: number; value?: never; gcAt?: never };
+type Bytes = { value: Uint8Array; reset: number | null; used?: never; gcAt?: number };
+export type FastValue = Counter | Bytes;
+export type FastWrite = "fast" | "replaceSql" | "confirm";
+export type StringCheck = { mode: FastWrite; current: Bytes | null };
+export type LimitCheck = { mode: "fast" | "replaceSql"; counter?: Counter };
 const encode = (key: Uint8Array) => btoa(String.fromCharCode(...key));
 const decode = (id: string) => Uint8Array.from(atob(id), c => c.charCodeAt(0));
 const marker = (id: string, reset: number) => EXPIRY + String(reset).padStart(WIDTH, "0") + id;
 const deadline = (name: string) => Number(name.slice(EXPIRY.length, EXPIRY.length + WIDTH));
+const markerTime = (record: FastValue) => record.gcAt ?? record.reset;
 
 export class FastStrings {
   #active = true;
-  #pending: Promise<void>[] = [];
+  #pending: Promise<unknown>[] = [];
   #confirm = false;
 
   constructor(private readonly storage: Storage, private readonly meter?: Meter) {}
@@ -40,19 +40,23 @@ export class FastStrings {
     return this.storage.kv.get<FastValue>(DATA + encode(key));
   }
 
-  put(key: Uint8Array, value: FastValue, mode: FastWrite) {
+  put(key: Uint8Array, value: FastValue, mode: FastWrite, previous?: FastValue) {
     const id = encode(key);
     const name = DATA + id;
-    const expiry = (mode === "start" || mode === "replaceExpiredSql") && value.reset !== null
-      ? marker(id, value.reset) : undefined;
+    const before = previous ? markerTime(previous) : null;
+    const after = markerTime(value);
+    const expiry = before !== after && after !== null ? marker(id, after) : undefined;
+    const stale = before !== after && before !== null ? marker(id, before) : undefined;
     this.#active = true;
-    if (mode === "confirm" || mode === "replaceExpiredSql") {
+    if (mode !== "fast") {
       this.storage.kv.put(name, value);
       if (expiry) this.storage.kv.put(expiry, true);
+      if (stale) this.#delete(stale);
     } else {
       const pairs: Record<string, FastValue | true> = { [name]: value };
       if (expiry) pairs[expiry] = true;
       this.#pending.push(this.storage.put(pairs, { allowUnconfirmed: true }));
+      if (stale) this.#deleteFast([stale]);
     }
     if (this.meter) this.meter.kvWrites += expiry ? 2 : 1;
   }
@@ -72,8 +76,15 @@ export class FastStrings {
     if (this.storage.kv.delete(name) && this.meter) this.meter.kvWrites++;
   }
 
-  remove(key: Uint8Array, reset: number | null) {
+  #deleteFast(keys: string[]) {
+    this.#pending.push(this.storage.delete(keys, {allowUnconfirmed: true}));
+    if (this.meter) this.meter.kvWrites += keys.length;
+  }
+
+  remove(key: Uint8Array, value: FastValue, fast = false) {
     const id = encode(key);
+    const reset = markerTime(value);
+    if (fast) return this.#deleteFast(reset === null ? [DATA + id] : [DATA + id, marker(id, reset)]);
     this.#delete(DATA + id);
     if (reset !== null) this.#delete(marker(id, reset));
   }
@@ -118,7 +129,8 @@ export class FastStrings {
     for (const name of due) {
       const key = DATA + name.slice(EXPIRY.length + WIDTH);
       if (this.meter) this.meter.kvReads++;
-      if (this.storage.kv.get<FastValue>(key)?.reset === deadline(name)) this.#delete(key);
+      const current = this.storage.kv.get<FastValue>(key);
+      if (current && markerTime(current) === deadline(name)) this.#delete(key);
       this.#delete(name);
     }
     return due.length;

@@ -9,7 +9,8 @@ export async function metrics({url,token}:Endpoint, db:string) {
 
 export function delta(before:Snapshot, after:Snapshot) {
   if (before.boot !== after.boot) throw new Error("Object restarted during sample");
-  return Object.fromEntries(["rowsRead","rowsWritten","statements","setAlarms","alarms","connections","messages","rest","handlerMs"]
+  return Object.fromEntries(["rowsRead","rowsWritten","kvReads","kvWrites","statements","setAlarms","alarms","connections","messages","rest","handlerMs"]
+    .filter(k => before[k] !== undefined && after[k] !== undefined)
     .map(k=>[k,after[k]! - before[k]!]));
 }
 

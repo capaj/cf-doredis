@@ -11,7 +11,11 @@ type Fields = Record<string, unknown>;
 type Deadline = { ex?: number; px?: number; exat?: number; pxat?: number };
 type ExpireFlag = "nx" | "xx" | "lt" | "gt";
 type Condition = ExpireFlag | Uppercase<ExpireFlag>;
-export type SetOptions = Deadline & { keepTtl?: boolean; nx?: boolean; xx?: boolean; get?: boolean };
+export type WriteOptions = {
+  /** Wait for durable storage confirmation. Defaults to false for SET and INCR. */
+  strict?: boolean;
+};
+export type SetOptions = Deadline & WriteOptions & { keepTtl?: boolean; nx?: boolean; xx?: boolean; get?: boolean };
 type Score = { score: number; member: unknown };
 type ZAddOptions = Partial<Record<ExpireFlag | "ch" | "incr", boolean>>;
 type ZRangeOptions = { byScore?: boolean; byLex?: boolean; rev?: boolean; withScores?: boolean } &
@@ -30,6 +34,11 @@ function pairs(values: Fields): unknown[] {
 
 const optional = (arg?: string | number) => arg === undefined ? [] : [arg];
 
+function confirmation(strict = false) {
+  if (typeof strict !== "boolean") throw new TypeError("strict must be a boolean");
+  return strict ? ["STRICT"] : [];
+}
+
 abstract class Commands<Chained extends boolean> {
   protected abstract submit<T>(call: Call): Chained extends true ? Pipeline : Promise<T>;
 
@@ -44,8 +53,8 @@ abstract class Commands<Chained extends boolean> {
     return this.command<T | null>(["GETEX", key, ...options(opts)]);
   }
   getset<T = string>(key: Key, value: unknown) { return this.command<T | null>(["GETSET", key, value]); }
-  set<T>(key: Key, value: T, opts: SetOptions = {}) {
-    return this.command<"OK" | T | null>(["SET", key, value, ...options(opts)]);
+  set<T>(key: Key, value: T, {strict, ...opts}: SetOptions = {}) {
+    return this.command<"OK" | T | null>(["SET", key, value, ...options(opts), ...confirmation(strict)]);
   }
   setex(key: Key, seconds: number, value: unknown) {
     return this.command<"OK">(["SETEX", key, seconds, value]);
@@ -57,7 +66,9 @@ abstract class Commands<Chained extends boolean> {
   }
   mset(fields: Fields) { return this.command<"OK">(["MSET", ...pairs(fields)]); }
   msetnx(fields: Fields) { return this.command<0 | 1>(["MSETNX", ...pairs(fields)]); }
-  incr(key: Key) { return this.command<Integer>(["INCR", key]); }
+  incr(key: Key, {strict}: WriteOptions = {}) {
+    return this.command<Integer>(["INCR", key, ...confirmation(strict)]);
+  }
   decr(key: Key) { return this.command<Integer>(["DECR", key]); }
   incrby(key: Key, by: number | bigint) { return this.command<Integer>(["INCRBY", key, by]); }
   decrby(key: Key, by: number | bigint) { return this.command<Integer>(["DECRBY", key, by]); }

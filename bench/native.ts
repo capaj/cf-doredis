@@ -22,7 +22,7 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
     const after = await metrics(endpoint, db);
     const cost = delta(before, after);
     counts[label] = {rowsRead: cost.rowsRead!, rowsWritten: cost.rowsWritten!, setAlarms: cost.setAlarms!,
-      kvReads: after.kvReads! - before.kvReads!, kvWrites: after.kvWrites! - before.kvWrites!};
+      kvReads: cost.kvReads!, kvWrites: cost.kvWrites!};
     assert.equal(counts[label]!.kvWrites, kvWrites, label + " KV writes");
     assert.equal(cost.rowsWritten, writes, label + " SQL writes");
     assert.equal(cost.setAlarms, alarms, label + " alarm writes");
@@ -83,12 +83,12 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
     assert.equal(await measure("recover", "loader recovery", 0, 0, 2), "ok");
     assert.deepEqual(await measure("binary", "binary", 0, 0, 2), [0, 255, 254, 128]);
     if (!Bun.argv.includes("--bounded")) {
-      assert.equal(await measure("large", "8 MB RPC round trip", 1), 8_000_000);
+      assert.equal(await measure("large", "8 MB RPC round trip", 0, 0, 1), 8_000_000);
       assert.equal(await measure("large-cache", "8 MB cache round trip", 0, 0, 1), 8_000_000);
       assert.equal(await ws.del("large-cache"), 1);
     }
     const stats = (messages: number, commands: number) => ({connections: 1, messages, commands});
-    const session = await measure<{quota: Limit}>("session", "mixed SDK session", 3, 0, 4);
+    const session = await measure<{quota: Limit}>("session", "mixed SDK session", 2, 0, 5);
     assert.deepEqual(session, {
       ok: "OK", id: "user", quota: {success: true, remaining: 4, limit: 5, reset: session.quota.reset},
       user: {name: "Ada"}, hits: [{name: "Ada"}, 1], counts: [1, 2], stats: stats(5, 9),
@@ -96,10 +96,14 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
     assert.deepEqual(await measure("session-reads", "dependent reads", 0), {
       user: {name: "Ada"}, n: 2, stats: stats(3, 3),
     });
-    assert.deepEqual(await measure("session-parallel", "16 in flight", 16), {
+    assert.deepEqual(await measure("session-parallel", "16 in flight", 0, 0, 16), {
       replies: Array.from({length: 16}, (_, i) => i + 1), stats: stats(16, 16),
     });
     assert.deepEqual(await measure("session-native", "native target", 0, 0, 3), {remaining: 3});
+    assert.deepEqual(await measure("writes", "SET, INCR, GET", 0, 0, 2), ["OK", 42, 42]);
+    assert.deepEqual(await measure("writes-strict", "strict SET, INCR, GET", 2), ["OK", 42, 42]);
+    assert.deepEqual(await measure("writes-mixed", "mixed modes", 0, 0, 3), [43, 43, 51, 51]);
+    assert.deepEqual(await measure("rewrite", "move TTL marker", 0, 0, 5), ["OK", 1, 2]);
     const shared = await Promise.all(Array.from({length: 8}, () => rpc<{ran: boolean, value: string}>("shared")));
     assert.equal(shared.filter(r => r.ran).length, 1);
     assert.equal(new Set(shared.map(r => r.value)).size, 1);
@@ -132,6 +136,14 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
     const watcher = await wire(endpoint, db);
     try {
       const read = async (command: string) => new TextDecoder().decode(await watcher.send(command));
+      for (const [command, expected] of [["SET writes 1 NX", "*1\r\n$2\r\n51\r\n"],
+                                        ["INCR writes", "*-1\r\n"], ["SET writes 4", "*-1\r\n"]] as const) {
+        assert.equal(await read("WATCH writes"), "+OK\r\n");
+        assert.equal(await read("MULTI"), "+OK\r\n");
+        assert.equal(await read("GET writes"), "+QUEUED\r\n");
+        await rest.command(command.split(" "));
+        assert.equal(await read("EXEC"), expected);
+      }
       assert.equal(await read("WATCH watched-cache"), "+OK\r\n");
       assert.equal(await read("MULTI"), "+OK\r\n");
       assert.equal(await read("GET watched-cache"), "+QUEUED\r\n");

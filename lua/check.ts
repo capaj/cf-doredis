@@ -27,7 +27,7 @@ try {
   assert.equal(await ws.get("limit"), 64);
   console.log("Local workerd passed 64 concurrent EVALSHA calls over REST and WebSocket, TTL, partial commit and quota checks");
 
-  type Meter = {boot:string; rowsRead:number; rowsWritten:number; messages:number; setAlarms:number};
+  type Meter = {boot:string; rowsRead:number; rowsWritten:number; kvReads:number; kvWrites:number; messages:number; setAlarms:number};
   async function snapshot(): Promise<Meter> {
     const response = await fetch(url + "/_metrics", {headers: {authorization:"Bearer " + token}});
     return await response.json() as Meter;
@@ -46,6 +46,7 @@ try {
     console.log("Local workerd", kind, {
       commands:values.length, wallMs:elapsed, messages:after.messages - before.messages,
       rowsRead:after.rowsRead - before.rowsRead, rowsWritten:after.rowsWritten - before.rowsWritten,
+      kvReads:after.kvReads - before.kvReads, kvWrites:after.kvWrites - before.kvWrites,
       setAlarms:after.setAlarms - before.setAlarms,
     });
   }

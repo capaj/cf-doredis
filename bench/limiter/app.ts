@@ -5,6 +5,7 @@ import { locationCodes } from "../duel/location";
 import { checkWindow, type Counter } from "./kv";
 import {
   bursts, cacheTrials, concurrency, quota, rounds, trials, type Burst, type CacheRow, type CacheTrial, type Row, type Trial,
+  stringTrials, type StringTrial, type StringRow, type Increments,
 } from "./cases";
 
 type Env = { DATABASE: DurableObjectNamespace<LimiterDB>; BENCH_TOKEN: string };
@@ -15,12 +16,12 @@ const sdk = (trial: Trial) => ["sdk", "fast", "fresh", "switch", "fastDenied"].i
 export class LimiterDB extends RedisDO {
   locate() { return locationCodes(); }
 
-  async verifyCache(key: string) {
+  async verifyString(key: string) {
     const start = performance.now();
     await this.ctx.storage.sync();
     const syncMs = performance.now() - start;
     const row = this.store.liveString(encodeUtf8(key));
-    if (!row?.expire_at) throw new Error("Missing cache entry or deadline");
+    if (row?.type !== "string") throw new Error("Missing string");
     return {syncMs, reset: row.expire_at, value: decodeUtf8(asBytes(row.val)), fast: !!row.kv};
   }
 
@@ -68,10 +69,29 @@ async function measureCache(stub: DurableObjectStub<LimiterDB>, trial: CacheTria
   const start = performance.now();
   const result = await client.getOrSet(key, trial.startsWith("value") ? value : load, options);
   const ms = performance.now() - start;
-  const state = await stub.verifyCache(key);
-  if (result !== value || state.value !== value || state.fast === strict ||
+  const state = await stub.verifyString(key);
+  if (!state.reset || result !== value || state.value !== value || state.fast === strict ||
       calls !== Number(trial.startsWith("loader") || (hit && index === 0))) throw new Error("Unexpected cache fill");
   return {ms, syncMs: state.syncMs, reset: state.reset, calls};
+}
+
+async function measureString(stub: DurableObjectStub<LimiterDB>, trial: StringTrial, id: string, index: number) {
+  const strict = trial.endsWith("Strict");
+  const incr = trial.startsWith("incr");
+  const ttl = trial.startsWith("ttl");
+  const key = id + ":" + trial;
+  const value = (index + ":" + key).padEnd(256, "x");
+  const options = ttl ? {strict, ex: 900 + index} : {strict};
+  using client = Redis.fromBinding(stub);
+  const start = performance.now();
+  const reply = incr ? await client.incr(key, options) : await client.set(key, value, options);
+  const ms = performance.now() - start;
+  const state = await stub.verifyString(key);
+  if (state.fast === strict || (state.reset !== null) !== ttl ||
+      reply !== (incr ? index + 1 : "OK") || state.value !== (incr ? String(reply) : value)) {
+    throw new Error("Incorrect string write");
+  }
+  return {ms, syncMs: state.syncMs, reset: state.reset, count: incr ? Number(reply) : null};
 }
 
 async function measure(stub: DurableObjectStub<LimiterDB>, trial: Trial, key: string, index: number) {
@@ -94,7 +114,7 @@ export default {
   async fetch(request, env) {
     if (!env.BENCH_TOKEN || request.method !== "POST" ||
         request.headers.get("authorization") !== "Bearer " + env.BENCH_TOKEN) return new Response(null, {status: 403});
-    const match = /^\/(\d)\/(locate|round|burst|cache)\/([a-f0-9]{8})\/(\d{1,2})$/.exec(new URL(request.url).pathname);
+    const match = /^\/(\d)\/(locate|round|burst|cache|strings|increments)\/([a-f0-9]{8})\/(\d{1,2})$/.exec(new URL(request.url).pathname);
     if (!match) return new Response(null, {status: 404});
     const [, slot, action, id, n] = match;
     const name = "limiter-" + slot;
@@ -103,6 +123,24 @@ export default {
     if (action === "locate") {
       const [worker, object] = await Promise.all([locationCodes(), stub().locate()]);
       return Response.json({ name, worker, object });
+    }
+    if (action === "strings" && index <= rounds) {
+      const row = {} as StringRow;
+      for (let i = 0; i < stringTrials.length; i++) {
+        const trial = stringTrials[(index + i) % stringTrials.length]!;
+        row[trial] = await measureString(stub(), trial, id!, index);
+      }
+      return Response.json(row);
+    }
+    if (action === "increments" && index < bursts) {
+      const key = id + ":increments:" + index;
+      const replies = await Promise.all(Array.from({length: concurrency}, async () => {
+        using client = Redis.fromBinding(stub());
+        return Number(await client.incr(key));
+      }));
+      const {value, fast} = await stub().verifyString(key);
+      if (!fast) throw new Error("Expected fast counter");
+      return Response.json({replies: replies.sort((a, b) => a - b), stored: Number(value)} satisfies Increments);
     }
     if (action === "cache" && index <= rounds) {
       const row = {} as CacheRow;

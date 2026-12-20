@@ -1,8 +1,10 @@
 # What makes writes slow?
 
+This experiment measures confirmed SQL writes. The driver now requests `strict: true` to preserve those semantics. See [fast versus strict SET and INCR](../limiter/strings.md) for the new defaults.
+
 We measured one deployed Worker and one SQLite Durable Object in **Ashburn, Virginia (IAD)** on 19 December 2026. A single raw SQLite UPDATE and the complete cf-doredis SET EX path finished within 1 ms of each other at the median in both runs. The largest measured delay was the wait for Cloudflare storage confirmation.
 
-Cloudflare's [output gate](https://blog.cloudflare.com/sqlite-in-durable-objects/#fast-writes-with-output-gates) holds responses until writes are confirmed. Cloudflare describes sending changes to five followers and waiting for three acknowledgements. The [SQLite API](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/) exposes `allowUnconfirmed` on asynchronous key-value writes and alarms. Neither `sql.exec()` nor `transactionSync()` takes that option. Our production path has no explicit `sync()` call to remove.
+Cloudflare's [output gate](https://blog.cloudflare.com/sqlite-in-durable-objects/#fast-writes-with-output-gates) holds responses until writes are confirmed. Cloudflare describes sending changes to five followers and waiting for three acknowledgements. The [SQLite API](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/) exposes `allowUnconfirmed` on asynchronous key-value writes and alarms. Neither `sql.exec()` nor `transactionSync()` takes that option. The SQL writes measured below already relied on the output gate.
 
 The [separate comparison with Upstash](../duel/README.md) measured 5–6 ms median SET EX from Ashburn to Upstash in Northern Virginia. Upstash documents [persistent storage](https://upstash.com/docs/redis/features/durability) and [asynchronous propagation to backups](https://upstash.com/docs/redis/features/consistency). We did not instrument Upstash's internal acknowledgements. The following tests isolate the Cloudflare side.
 

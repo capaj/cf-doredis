@@ -15,7 +15,7 @@ function randomBytes(length: number, seed: number) {
   return bytes;
 }
 
-async function sample(endpoint: Endpoint, layout: MetaLayout, bytes: number, shuffled: boolean) {
+async function sample(endpoint: Endpoint, layout: MetaLayout, bytes: number, shuffled: boolean, strict = true) {
   const db = "storage-" + crypto.randomUUID();
   const c = new Redis({ ...endpoint, db, automaticDeserialization: false });
   const keys = shuffled ? 4096 : bytes === 65536 ? 64 : 1024;
@@ -27,7 +27,7 @@ async function sample(endpoint: Endpoint, layout: MetaLayout, bytes: number, shu
       const p = c.pipeline();
       for (let j = i; j < i + step; j++) {
         if (mode === "get") p.getBuffer(key(j));
-        else p.set(key(j), randomBytes(bytes, j + (mode === "insert" ? 1 : keys + 1)));
+        else p.set(key(j), randomBytes(bytes, j + (mode === "insert" ? 1 : keys + 1)), {strict});
       }
       const replies = await p.exec();
       assert.equal(replies.length, step);
@@ -49,14 +49,18 @@ async function sample(endpoint: Endpoint, layout: MetaLayout, bytes: number, shu
     await batch(edits, "get");
     const done = await size();
     const insert = delta(empty, filled), overwrite = delta(filled, updated), get = delta(updated, done);
-    assert.equal(insert.rowsWritten, keys);
-    assert.equal(overwrite.rowsWritten, edits);
+    assert.equal(insert.rowsWritten, strict ? keys : 0);
+    assert.equal(overwrite.rowsWritten, strict ? edits : 0);
+    assert.equal(insert.kvWrites, strict ? 0 : keys);
+    assert.equal(overwrite.kvWrites, strict ? 0 : edits);
     assert.equal(get.rowsWritten, 0);
-    assert.equal(get.rowsRead, edits);
+    assert.equal(get.kvWrites, 0);
+    assert.equal(get.rowsRead, strict ? edits : 0);
+    assert.equal(get.kvReads, strict ? 0 : edits);
     assert.equal(done.setAlarms, 0);
     assert.equal(await c.dbsize(), keys);
     const expansion = (filled.bytes! - empty.bytes!) / (keys * bytes);
-    if (layout === "integer" && bytes === 1024) assert(expansion > 1 && expansion < 2);
+    if (strict && layout === "integer" && bytes === 1024) assert(expansion > 1 && expansion < 2);
     return {
       bytes, keys, shuffled, edits, emptyBytes: empty.bytes, filledBytes: filled.bytes, updatedBytes: updated.bytes,
       expansion, insert, overwrite, get,
@@ -73,7 +77,8 @@ async function collisions(endpoint: Endpoint) {
   try {
     await c.ping();
     const before = await metrics(endpoint, db);
-    const writes = await c.pipeline().set(a, "a").set(b, "b").set(b, "B").exec();
+    const strict = {strict: true};
+    const writes = await c.pipeline().set(a, "a", strict).set(b, "b", strict).set(b, "B", strict).exec();
     assert.deepEqual(writes, ["OK", "OK", "OK"]);
     const created = await metrics(endpoint, db);
     assert.deepEqual(await c.mget(a, b), ["a", "B"]);
@@ -82,8 +87,8 @@ async function collisions(endpoint: Endpoint) {
     const [, second] = await c.scan(cursor, { count: 1 });
     assert.deepEqual([...first, ...second].sort(), [a, b]);
     assert.equal(await c.del(a), 1);
-    assert.equal(await c.set(b, "after"), "OK");
-    assert.equal(await c.set(a, "new"), "OK");
+    assert.equal(await c.set(b, "after", strict), "OK");
+    assert.equal(await c.set(a, "new", strict), "OK");
     assert.deepEqual(await c.mget(a, b), ["new", "after"]);
     assert.equal(await c.dbsize(), 2);
     const set = delta(before, created), get = delta(created, reads);
@@ -98,19 +103,25 @@ async function collisions(endpoint: Endpoint) {
 async function run(endpoint: Endpoint, layout: MetaLayout, deployed: boolean) {
   const startUtc = new Date();
   const storage = [];
+  const fast = [];
   for (const [bytes, shuffle] of [
     [64, false], [256, false], [1024, false], [4096, false], [65536, false], [1024, true],
   ] as const) {
     const sampleData = await sample(endpoint, layout, bytes, shuffle);
     storage.push(sampleData);
     console.log(layout, bytes, sampleData.keys, sampleData.expansion, sampleData.insert.rowsWritten);
+    if (!deployed && layout === "integer") {
+      const kv = await sample(endpoint, layout, bytes, shuffle, false);
+      fast.push(kv);
+      console.log("fast KV", bytes, kv.keys, kv.expansion, kv.insert.kvWrites);
+    }
   }
   const collision = await collisions(endpoint);
   const rows = await probe(endpoint);
   assert(!Object.keys(rows).some(k => k.endsWith("Mismatch")));
   const result = {
     runtime: deployed ? "deployed Cloudflare" : "local workerd", layout,
-    startUtc, endUtc: new Date(), storage, collision, rows,
+    startUtc, endUtc: new Date(), storage, ...(fast.length ? {fast} : {}), collision, rows,
   };
   const path = deployed ? `bench/results/storage-${layout}.json` : `.bench/storage-${layout}.json`;
   await Bun.write(path, JSON.stringify(result, null, 2) + "\n");

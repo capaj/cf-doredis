@@ -192,7 +192,7 @@ const getkeys = (
   const entry = table.get(decodeUtf8(head).toLowerCase());
   if (entry === undefined) return INVALID_COMMAND_SPECIFIED;
   if (!hasKeys(entry)) return COMMAND_HAS_NO_KEYS;
-  if (!satisfiesArity(entry.arity, inner.length)) return INVALID_ARGCOUNT_FOR_COMMAND;
+  if (!satisfiesArity(entry, inner)) return INVALID_ARGCOUNT_FOR_COMMAND;
 
   const keys = extractKeys(entry, inner);
   return keys.length === 0 ? COMMAND_HAS_NO_KEYS : array(keys.map(bulk));

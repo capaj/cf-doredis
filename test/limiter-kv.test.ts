@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { checkWindow, type Counter } from "../bench/limiter/kv";
-import { cacheSummary, summary } from "../bench/limiter/summary";
+import { cacheSummary, stringSummary, summary } from "../bench/limiter/summary";
 
 function fixture() {
   const values = new Map<string, Counter>();
@@ -67,4 +67,24 @@ test("the published getOrSet table checks placement, loader calls and stable hit
   run.observations[0].hit.calls = 0;
   run.observations[0].hitStrict.reset++;
   expect(() => cacheSummary(run)).toThrow();
+});
+
+test("the published SET and INCR results verify changing TTLs, exact increments and placement", async () => {
+  const run = await Bun.file(import.meta.dir + "/../bench/results/strings-default.json").json();
+  const doc = await Bun.file(import.meta.dir + "/../bench/limiter/strings.md").text();
+  expect(doc).toContain(stringSummary(run));
+  run.checks[0].replies[1] = 1;
+  expect(() => stringSummary(run)).toThrow();
+  run.checks[0].replies[1] = 2;
+  run.observations[1].ttl.reset = run.observations[0].ttl.reset;
+  expect(() => stringSummary(run)).toThrow();
+  const {storage, fast} = await Bun.file(import.meta.dir + "/../bench/results/strings-storage-local.json").json();
+  expect(fast).toHaveLength(6);
+  for (const [i, sample] of fast.entries()) {
+    const sql = storage[i];
+    expect([sample.keys, sample.bytes, sample.shuffled]).toEqual([sql.keys, sql.bytes, sql.shuffled]);
+    const size = sample.bytes >= 1024 ? sample.bytes / 1024 + " KiB" : sample.bytes + " B";
+    const multiplier = (s: typeof sample) => ((s.filledBytes - s.emptyBytes) / (s.keys * s.bytes)).toFixed(2);
+    expect(doc).toContain(`| ${size}${sample.shuffled ? " shuffled" : ""} | ${sample.keys.toLocaleString("en-US")} | ${multiplier(sample)}× | ${multiplier(sql)}× |`);
+  }
 });

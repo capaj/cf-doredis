@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import {
   bursts, cacheTrials, concurrency, quota, rounds, trials, type Burst, type CacheRow, type Row, type Trial,
+  stringTrials, type StringRow, type Increments,
 } from "./cases";
 
 type Codes = { trace: string; cf: string };
@@ -44,6 +45,33 @@ function validateRun(run: Run<unknown>) {
   assert.deepEqual(before.worker, { trace: "IAD", cf: "IAD" });
   assert.deepEqual(before.object, before.worker);
   assert.equal(observations.length, rounds);
+}
+
+export function stringSummary(run: Run<StringRow> & {checks: Increments[]}) {
+  validateRun(run);
+  assert.equal(run.checks.length, bursts);
+  for (const check of run.checks) {
+    assert.equal(check.stored, concurrency);
+    assert.deepEqual(check.replies, Array.from({length: concurrency}, (_, i) => i + 1));
+  }
+  const lines = ["| SDK operation | Mode | Latency (ms) | Follow-up sync (ms) |", "| --- | --- | ---: | ---: |"];
+  for (const trial of stringTrials) {
+    const samples = run.observations.map(row => row[trial]);
+    const incr = trial.startsWith("incr");
+    const ttl = trial.startsWith("ttl");
+    let deadline = Date.parse(run.finished);
+    for (const [i, sample] of samples.entries()) {
+      assert.equal(sample.count, incr ? i + 2 : null);
+      if (ttl) {
+        assert(sample.reset !== null && sample.reset >= deadline + 1000);
+        deadline = sample.reset;
+      } else assert.equal(sample.reset, null);
+    }
+    const label = incr ? "INCR" : ttl ? "SET EX" : "SET";
+    const mode = trial.endsWith("Strict") ? "Strict" : "Default";
+    lines.push(`| ${label} | ${mode} | ${times(samples.map(v => v.ms))} | ${times(samples.map(v => v.syncMs))} |`);
+  }
+  return lines.join("\n");
 }
 
 export function cacheSummary(run: Run<CacheRow>) {
@@ -97,7 +125,7 @@ export function summary(run: Run<Row> & { checks: Burst[] }) {
 }
 
 if (import.meta.main) {
-  const cache = Bun.argv[2] === "--cache";
-  const file = Bun.argv[cache ? 3 : 2] ?? import.meta.dir + "/../results/" + (cache ? "cache" : "limiter") + "-default.json";
-  console.log((cache ? cacheSummary : summary)(await Bun.file(file).json()));
+  const mode = Bun.argv[2] === "--cache" ? "cache" : Bun.argv[2] === "--strings" ? "strings" : "limiter";
+  const file = Bun.argv[mode === "limiter" ? 2 : 3] ?? import.meta.dir + "/../results/" + mode + "-default.json";
+  console.log(({cache: cacheSummary, strings: stringSummary, limiter: summary})[mode](await Bun.file(file).json()));
 }

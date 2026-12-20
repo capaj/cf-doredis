@@ -13,6 +13,7 @@ class Storage {
   alarm: number | null = null;
   alarmModes: boolean[] = [];
   syncs = 0;
+  fastPuts = 0;
   transactions = 0;
   reject = false;
   readonly sql = new FakeSqlStorage();
@@ -29,7 +30,13 @@ class Storage {
   async put(values: Record<string, unknown>, options: {allowUnconfirmed: true}) {
     expect(options.allowUnconfirmed).toBe(true);
     if (this.reject) throw new Error("storage backpressure");
+    this.fastPuts++;
     for (const [k, v] of Object.entries(values)) this.values.set(k, v);
+  }
+
+  async delete(keys: string[], options: {allowUnconfirmed: true}) {
+    expect(options.allowUnconfirmed).toBe(true);
+    return keys.filter(k => this.values.delete(k)).length;
   }
 
   async sync() { this.syncs++; }
@@ -70,6 +77,150 @@ async function start(storage = new Storage()) {
 }
 
 const result = (...values: number[]) => array(values.map(integer));
+
+test("SET and INCR use a single unconfirmed put, with explicit confirmation on either operation", async () => {
+  const {storage, meter, run} = await start();
+  await run(1, "SET", "count", "41");
+  expect(await run(2, "INCR", "count")).toEqual(integer(42));
+  expect(await run(3, "INCR", "STRICT")).toEqual(integer(1));
+  await run(4, "SET", "literal", "STRICT");
+  expect(storage.fastPuts).toBe(4);
+  expect(storage.transactions).toBe(0);
+  expect(storage.alarmModes).toEqual([]);
+  expect(meter.kvWrites).toBe(4);
+  expect(await run(5, "SET", "count", "20", "GET", "strict")).toEqual(bulk("42"));
+  expect(await run(6, "INCR", "count", "STRICT")).toEqual(integer(21));
+  expect(storage.transactions).toBe(2);
+  expect(storage.fastPuts).toBe(4);
+  expect(await run(7, "INCR", "count")).toEqual(integer(22));
+  expect(await run(8, "GET", "literal")).toEqual(bulk("STRICT"));
+  expect(storage.fastPuts).toBe(5);
+  expect(storage.values.size).toBe(3);
+});
+
+test("conditional or identical SETs preserve prior values, expiry and strict confirmation", async () => {
+  const {storage, run, meter} = await start();
+  expect(await run(1, "SET", "k", "1", "XX")).toEqual({kind: "null"});
+  expect(await run(2, "SET", "k", "1", "GET", "PX", "1100", "NX")).toEqual({kind: "null"});
+  expect(await run(3, "SET", "k", "2", "NX", "GET", "STRICT")).toEqual(bulk("1"));
+  await run(4, "SET", "k", "1", "KEEPTTL", "STRICT");
+  await run(5, "SET", "k", "1", "KEEPTTL");
+  expect(storage.syncs).toBe(2);
+  expect(meter.kvWrites).toBe(2);
+  expect(await run(6, "SET", "k", "2", "XX", "KEEPTTL", "GET")).toEqual(bulk("1"));
+  expect(await run(7, "INCR", "k")).toEqual(integer(3));
+  expect(await run(8, "PTTL", "k")).toEqual(integer(1094));
+  expect(meter.kvWrites).toBe(4);
+  expect(storage.alarmModes).toEqual([true]);
+  expect(await run(9, "SET", "k", "4", "GET")).toEqual(bulk("3"));
+  expect(storage.values.size).toBe(1);
+  expect(await run(10, "PTTL", "k")).toEqual(integer(-1));
+});
+
+test("TTL refreshes reuse one cleanup marker within a second and keep exact millisecond expiry", async () => {
+  const {storage, run, meter} = await start();
+  await run(1, "SET", "k", "x", "PX", "1000");
+  for (let i = 2; i < 100; i++) await run(i, "SET", "k", "x", "PX", "1000");
+  expect(meter.kvWrites).toBe(100);
+  expect(storage.values.size).toBe(2);
+  expect(storage.alarm).toBe(2000);
+  expect(await run(101, "PTTL", "k")).toEqual(integer(998));
+  await run(102, "SET", "k", "y", "EXAT", "10");
+  expect(meter.kvWrites).toBe(103);
+  expect(storage.values.size).toBe(2);
+  await run(103, "SET", "k", "z", "PXAT", "2501", "STRICT");
+  const reboot = await start(storage);
+  expect(await reboot.fire(2000)).toBe(0);
+  expect(storage.alarm).toBe(3000);
+  expect(await reboot.run(2500, "GET", "k")).toEqual(bulk("z"));
+  expect(await reboot.run(2501, "GET", "k")).toEqual({kind: "null"});
+  expect(await reboot.run(2502, "INCR", "k")).toEqual(integer(1));
+  expect(await reboot.fire(3000)).toBe(1);
+  expect(await reboot.run(3001, "GET", "k")).toEqual(bulk("1"));
+  expect(storage.alarm).toBeNull();
+  await reboot.run(3010, "SET", "k", "2", "EX", "3");
+  expect(await reboot.run(3011, "SET", "k", "x", "PXAT", "1", "GET")).toEqual(bulk("2"));
+  expect(storage.values.size).toBe(0);
+});
+
+test("SQL strings move once on successful default mutation, preserving TTL and 64-bit precision", async () => {
+  const {storage, run} = await start();
+  await run(1, "SET", "counter", "9223372036854775805", "PXAT", "9000", "STRICT");
+  expect(await run(2, "SET", "counter", "ignored", "NX")).toEqual({kind: "null"});
+  expect(storage.values.size).toBe(0);
+  expect(await run(3, "INCR", "counter")).toEqual(integer(9223372036854775806n));
+  expect(storage.values.size).toBe(2);
+  expect(storage.fastPuts).toBe(0);
+  expect(await run(4, "INCR", "counter")).toEqual(integer(9223372036854775807n));
+  expect(storage.fastPuts).toBe(1);
+  expect((await run(5, "INCR", "counter")).kind).toBe("error");
+  expect(await run(6, "GET", "counter")).toEqual(bulk("9223372036854775807"));
+  expect(await run(7, "PTTL", "counter")).toEqual(integer(8993));
+  expect(await run(8, "DBSIZE")).toEqual(integer(1));
+  await run(9, "INCR", "sql", "STRICT");
+  expect(await run(10, "SET", "sql", "007", "GET")).toEqual(bulk("1"));
+  expect((await run(11, "INCR", "sql")).kind).toBe("error");
+  expect(await run(12, "GET", "sql")).toEqual(bulk("007"));
+  expect(storage.fastPuts).toBe(1);
+  expect(await run(13, "DBSIZE")).toEqual(integer(2));
+});
+
+test("INCR keeps the original marker on a pre-upgrade cache entry until SET changes its TTL", async () => {
+  const storage = new Storage();
+  const id = btoa("legacy");
+  const prefix = "cf-doredis:limit:v1:";
+  storage.values.set(prefix + "k:" + id, {value: encodeUtf8("40"), reset: 1234});
+  const marker = prefix + "t:" + "1234".padStart(16, "0") + id;
+  storage.values.set(marker, true);
+  const {run, meter} = await start(storage);
+  expect(await run(1, "INCR", "legacy")).toEqual(integer(41));
+  expect(await run(2, "PTTL", "legacy")).toEqual(integer(1232));
+  expect(meter.kvWrites).toBe(1);
+  expect(storage.values.has(marker)).toBe(true);
+  await run(3, "SET", "legacy", "42", "PXAT", "2200");
+  expect(storage.values.has(marker)).toBe(false);
+  expect(storage.values.size).toBe(2);
+  const reboot = await start(storage);
+  expect(await reboot.fire(2000)).toBe(0);
+  expect(await reboot.run(2199, "GET", "legacy")).toEqual(bulk("42"));
+  expect(await reboot.run(2200, "GET", "legacy")).toEqual({kind: "null"});
+  expect(await reboot.fire(3000)).toBe(1);
+  expect(storage.values.size).toBe(0);
+});
+
+test("invalid SET and INCR, wrong types and aborted transactions cannot mutate a value", async () => {
+  const {storage, run, executor} = await start();
+  await run(1, "HSET", "h", "field", "original");
+  for (const args of [["INCR", "h"], ["SET", "h", "x", "GET"], ["SET", "k", "v", "STRICT", "STRICT"],
+    ["SET", "k", "v", "EX", "0"], ["SET", "k", "v", "NX", "XX"], ["INCR", "k", "junk"]]) {
+    expect((await run(2, ...args)).kind).toBe("error");
+  }
+  const multi = (...args: string[][]) => executor.request(args.map(argv => argv.map(encodeUtf8)), 3, true);
+  expect(multi(["SET", "k", "1"], ["INCR", "k", "1"])).toMatchObject({kind:"error", value:expect.stringContaining("EXECABORT")});
+  expect(await run(4, "GET", "k")).toEqual({kind: "null"});
+  expect(await run(5, "HGET", "h", "field")).toEqual(bulk("original"));
+  expect(multi(["SET", "h", "1", "STRICT"], ["INCR", "h"], ["INCR", "h", "STRICT"]))
+    .toEqual(array([{kind:"simple", value:"OK"}, integer(2), integer(3)]));
+  const long = "x".repeat(1501);
+  await run(6, "SET", long, "8");
+  expect(await run(7, "INCR", long)).toEqual(integer(9));
+  expect(storage.values.size).toBe(0);
+  storage.reject = true;
+  await expect(run(8, "SET", "k", "new")).rejects.toThrow("storage backpressure");
+  await expect(run(9, "INCR", "m")).rejects.toThrow("storage backpressure");
+});
+
+test("successful fast writes invalidate competing cache leases and failed conditions leave them live", async () => {
+  const {run, executor} = await start();
+  for (const [command, key, ...params] of [["SET", "a", "new"], ["INCR", "b"]] as const) {
+    const bytes = encodeUtf8(key);
+    executor.fills.claim(bytes, 1, 1000);
+    await run(2, "SET", key, "ignored", "XX");
+    expect(executor.fills.has(bytes)).toBe(true);
+    await run(3, command, key, ...params);
+    expect(executor.fills.has(bytes)).toBe(false);
+  }
+});
 
 test("strict is explicit on the wire and old calls keep the short command form", () => {
   const q = { limit: 3, windowMs: 200 };
@@ -120,7 +271,7 @@ test("recovery re-arms lost alarms and a stale deadline cannot delete a new wind
 
 test("a busy SQL key switches to fast mode on renewal before the alarm has swept it", async () => {
   const {storage, meter, run} = await start();
-  await run(1, "SET", "ip", "3", "PX", "20");
+  await run(1, "SET", "ip", "3", "PX", "20", "STRICT");
   expect(await run(10, "RATELIMIT", "ip", "4", "100")).toEqual(result(1, 4, 0, 21));
   expect(await run(21, "RATELIMIT", "ip", "4", "100")).toEqual(result(1, 4, 3, 121));
   expect(meter.kvWrites).toBe(2);
@@ -145,7 +296,7 @@ test("an unrelated cache fill keeps fast admission available while a competing f
 test("SQL and fast windows share bounded cleanup and preserve unrelated DO keys", async () => {
   const {run, fire, storage} = await start();
   storage.values.set("custom", 1);
-  await run(1, "SET", "normal", "n", "PX", "20");
+  await run(1, "SET", "normal", "n", "PX", "20", "STRICT");
   for (let i = 0; i < GC_BATCH; i++) await run(2, "RATELIMIT", String(i), "3", "40");
   expect(storage.alarmModes).toEqual([false]);
   expect(await fire(1000)).toBe(GC_BATCH);
@@ -176,7 +327,7 @@ test("ordinary string commands can copy, move, persist, delete or replace fast c
   expect((await run(9, "HSET", "ip", "f", "v")).kind).toBe("error");
   await run(10, "SET", "ip", "other", "KEEPTTL");
   expect(await run(10, "PTTL", "ip")).toEqual(integer(99));
-  expect(storage.values.size).toBe(0);
+  expect(storage.values.size).toBe(2);
   expect(await run(11, "GET", "ip")).toEqual(bulk("other"));
 });
 
@@ -270,7 +421,7 @@ test("persistent cache entries survive restarts with no alarms and stale markers
 
 test("fast fills respect existing strings, collections and counters in one keyspace", async () => {
   const {storage, run} = await start();
-  await run(1, "SET", "k", "old", "PX", "50");
+  await run(1, "SET", "k", "old", "PX", "50", "STRICT");
   expect(await run(2, "GETORSET", "k", "v")).toEqual(array([integer(0), bulk("old")]));
   await run(2, "HSET", "h", "x", "1");
   expect((await run(3, "GETORSET", "h", "v")).kind).toBe("error");

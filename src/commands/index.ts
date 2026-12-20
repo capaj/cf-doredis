@@ -58,7 +58,7 @@ export function dispatch(ctx: Ctx, argv: Command): Reply {
   const name = spelling.toLowerCase();
   const spec = ctx.commands.get(name);
   if (spec === undefined) return unknownCommand(spelling, argv.slice(1).map(decodeUtf8));
-  if (!satisfiesArity(spec.arity, argv.length)) return wrongArity(name);
+  if (!satisfiesArity(spec, argv)) return wrongArity(name);
 
   try {
     return spec.handler(ctx, argv);

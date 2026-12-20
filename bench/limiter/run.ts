@@ -1,10 +1,13 @@
 import { strict as assert } from "node:assert";
-import { bursts, cacheTrials, concurrency, quota, rounds, trials, type Burst, type CacheRow, type Row } from "./cases";
-import { cacheSummary } from "./summary";
+import {
+  bursts, cacheTrials, concurrency, quota, rounds, trials,
+  type Burst, type CacheRow, type Row, type StringRow, type Increments,
+} from "./cases";
+import { cacheSummary, stringSummary } from "./summary";
 
 const [action, slot, flag] = Bun.argv.slice(2);
-if ((action !== "locate" && action !== "run" && action !== "cache") || !slot?.match(/^\d$/) || flag !== "--bounded") {
-  throw new Error("Usage: bun bench/limiter/run.ts <locate|run|cache> <slot 0..9> --bounded");
+if (!["locate", "run", "cache", "strings"].includes(action!) || !slot?.match(/^\d$/) || flag !== "--bounded") {
+  throw new Error("Usage: bun bench/limiter/run.ts <locate|run|cache|strings> <slot 0..9> --bounded");
 }
 const dir = ".bench/limiter/";
 const origin = (await Bun.file(dir + "origin").text()).trim();
@@ -39,6 +42,28 @@ if (action === "locate") process.exit(0);
 assert.deepEqual(before.worker, { trace: "IAD", cf: "IAD" });
 assert.deepEqual(before.object, before.worker);
 assert.equal(before.name, "limiter-" + slot);
+if (action === "strings") {
+  const warmup = await call<StringRow>("strings");
+  assert.equal(warmup.placement, before.placement);
+  const started = new Date().toISOString();
+  const observations: StringRow[] = [];
+  for (let i = 1; i <= rounds; i++) {
+    const {placement, data} = await call<StringRow>("strings", i);
+    assert.equal(placement, before.placement);
+    observations.push(data);
+  }
+  const checks: Increments[] = [];
+  for (let i = 0; i < bursts; i++) {
+    const {placement, data} = await call<Increments>("increments", i);
+    assert.equal(placement, before.placement);
+    checks.push(data);
+  }
+  const finished = new Date().toISOString();
+  const header = {started, finished, before, after: await locate(), checks};
+  console.log(stringSummary({...header, observations}));
+  await record(dir + "strings.json", header, observations);
+  process.exit(0);
+}
 if (action === "cache") {
   const warmup = await call<CacheRow>("cache");
   assert.equal(warmup.placement, before.placement);

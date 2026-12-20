@@ -19,6 +19,7 @@ try {
   assert.equal(await ws.get("k"), "a");
   const reads = delta(before, await metrics({ url, token }, "alpha"));
   assert.equal(reads.rowsWritten, 0);
+  assert.equal(reads.kvWrites, 0);
   assert.equal(reads.setAlarms, 0);
   assert.deepEqual(await upstash.multi().incr("n").get("n").exec(), [1, 1]);
   assert.deepEqual(await ws.multi().incr("n").get("n").exec(), [2, 2]);
@@ -35,7 +36,9 @@ try {
   const start = await metrics({url, token}, "alpha");
   assert.equal(await ws.set("large", large), "OK");
   assert.deepEqual(await ws.getBuffer("large"), large);
-  assert.equal(delta(start, await metrics({url, token}, "alpha")).rowsWritten, 1);
+  const largeWrite = delta(start, await metrics({url, token}, "alpha"));
+  assert.equal(largeWrite.rowsWritten, 0);
+  assert.equal(largeWrite.kvWrites, 1);
   assert.deepEqual(await rest.getBuffer("large"), large);
   const utf8 = "é".repeat(4_000_000);
   assert.equal(await rest.set("large", utf8, {ex: 120}), "OK");

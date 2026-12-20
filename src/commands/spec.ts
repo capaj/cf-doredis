@@ -1,10 +1,10 @@
 import type { SqlStorage } from "../schema.js";
 import type { CacheFills } from "../cache.js";
-import type { CacheCheck, LimitCheck } from "../fast-strings.js";
+import type { StringCheck, LimitCheck } from "../fast-strings.js";
 import type { Store } from "../store.js";
 import { NOT_FLOAT, NOT_INTEGER, fail } from "../errors.js";
 import type { Command, Reply } from "../types.js";
-import { decodeUtf8 } from "../types.js";
+import { decodeUtf8, upper } from "../types.js";
 
 export interface ConnState {
   protocol: 2 | 3;
@@ -17,7 +17,7 @@ export interface ConnState {
 export interface Ctx {
   readonly store: Store;
   readonly fastLimit?: LimitCheck;
-  readonly fastCache?: CacheCheck;
+  readonly fastString?: StringCheck;
   readonly fills?: CacheFills;
   readonly floatBits?: 64 | 113;
   readonly onWrite?: (name: string, argv: Command, reply: Reply) => void;
@@ -98,8 +98,15 @@ export const extractKeys = (command: KeyExtraction, argv: Command): Uint8Array[]
   return keys;
 };
 
-export const satisfiesArity = (arity: number, argc: number): boolean =>
-  arity >= 0 ? argc === arity : argc >= -arity;
+export function strictFlag(argv: Command, required: number) {
+  const last = argv[argv.length - 1];
+  return argv.length > required && last?.length === 6 && upper(last) === "STRICT";
+}
+
+export function satisfiesArity({name, arity}: Pick<CommandSpec, "name" | "arity">, argv: Command) {
+  if (name === "incr" && argv.length === 3) return strictFlag(argv, 2);
+  return arity >= 0 ? argv.length === arity : argv.length >= -arity;
+}
 
 export interface CommandSpec extends KeySpec {
   readonly name: string;

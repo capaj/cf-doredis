@@ -5,7 +5,7 @@ import { locationCodes } from "../duel/location";
 import { cachePairs, rounds, trials, width, type Row, type Trial } from "./cases";
 
 type Env = { DATABASE: DurableObjectNamespace<WriteDB>; BENCH_TOKEN: string };
-const ttl = { ex: 1800 };
+const ttl = { ex: 1800, strict: true };
 const fixed = "a".repeat(256);
 const keys = Array.from({ length: width }, (_, i) => "batch:" + i);
 
@@ -33,7 +33,7 @@ export class WriteDB extends RedisDO {
   }
 
   async direct(value: Uint8Array) {
-    const args = [encodeUtf8("SET"), encodeUtf8("direct"), value, encodeUtf8("EX"), encodeUtf8("1800")];
+    const args = [encodeUtf8("SET"), encodeUtf8("direct"), value, encodeUtf8("EX"), encodeUtf8("1800"), encodeUtf8("STRICT")];
     const reply = await executeBatch(this, [args], false);
     return Array.isArray(reply) && reply[0] === "OK";
   }
@@ -55,7 +55,7 @@ async function sample(stub: DurableObjectStub<WriteDB>, trial: Trial, value: str
       if (await db.get("anchor") !== fixed) throw new Error("GET failed");
       break;
     case "nx":
-      if (await db.set("anchor", value, { nx: true, ex: ttl.ex }) !== null) throw new Error("NX failed");
+      if (await db.set("anchor", value, { ...ttl, nx: true }) !== null) throw new Error("NX failed");
       break;
     case "limit":
       if (!(await db.rateLimit("limit", { limit: 10000, windowMs: 1800000, strict: true })).success) throw new Error("Denied");
@@ -77,7 +77,7 @@ async function sample(stub: DurableObjectStub<WriteDB>, trial: Trial, value: str
     default: {
       const data = trial === "duplicate" || trial === "refresh" ? fixed : value;
       const options = trial === "keep" ? { keepTtl: true } : trial === "ttl" || trial === "refresh" ? ttl : {};
-      if (await db.set(trial, data, options) !== "OK") throw new Error("SET failed");
+      if (await db.set(trial, data, {...options, strict: true}) !== "OK") throw new Error("SET failed");
     }
   }
   const ms = performance.now() - start;

@@ -6,7 +6,7 @@
 
 Suppose your Worker needs to limit each user to 60 requests a minute and cache an expensive API response for five minutes. A counter in memory only sees requests that reach the same Worker instance. Redis gives you shared state, but you have to provision a separate service, and each lookup can cross an ocean.
 
-With cf-doredis, you deploy the database alongside your Worker and call it through a private binding. One Durable Object coordinates requests for each named database. `rateLimit()` checks and updates a counter atomically. `getOrSet()` lets concurrent cache misses share one load. Both default to [fast writes with optional durability confirmation](#native-rate-limiting-and-caching). Cache hits and denied requests write zero SQLite rows.
+With cf-doredis, you deploy the database alongside your Worker and call it through a private binding. One Durable Object coordinates requests for each named database. `rateLimit()` checks and updates a counter atomically. `getOrSet()` lets concurrent cache misses share one load. Like `set()` and `incr()`, both default to [fast writes with optional durability confirmation](#write-durability). Cache hits and denied requests write zero SQLite rows.
 
 The embedded client also supports strings, hashes, lists, sets, sorted sets, TTLs, transactions and automatic batching. You can use it without a Redis server, database URL or credentials. Each database runs in [one location](#where-does-the-database-run), so [latency depends on placement](#benchmarks).
 
@@ -41,11 +41,11 @@ Run `npx wrangler dev` and request the route twice to see the counter advance. W
 
 ### How long does the database live?
 
-**The database survives requests, idle time and normal Worker redeploys.** Suppose Friday's last request returns 42 for `visits`. You deploy a code update on Saturday. If nobody visits over the weekend, Monday's first request returns 43.
+**The database survives requests, idle time and normal Worker redeploys.** Suppose Friday's last request returns 42 for `visits` and storage confirms that write. You deploy a code update on Saturday. If nobody visits over the weekend, Monday's first request returns 43.
 
 A Durable Object runs code on demand and has its own persistent storage. When you first deploy `RedisDO`, Cloudflare gives your Worker a *namespace* for its named databases. The `env.REDIS` binding points to that namespace. Within that namespace, `getByName("main")` always selects the same SQLite database. `getByName("other")` selects a separate one.
 
-- **When the handler returns**, `using db` closes the client session. The counter stays in SQLite.
+- **When the handler returns**, `using db` closes the client session. Storage persists independently. A [fast write](#write-durability) can still be awaiting confirmation.
 - **When traffic stops**, Cloudflare can [unload the object from memory](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/). It restarts on demand with the same data. A key set with `{ ex: 60 }` still expires after a minute.
 - **When you redeploy**, the same `RedisDO` namespace and database name still point to your data. [Deleting the Durable Object class](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/) permanently removes every database in its namespace.
 
@@ -130,19 +130,25 @@ async function catalog(env: Env, userId: string, loadCatalog: () => Promise<stri
 
 The quota check and conditional catalog lookup use one [billable RPC session](https://developers.cloudflare.com/durable-objects/platform/pricing/#compute-billing). Each user has a fixed window starting with their first accepted call. The public catalog is shared. Include the tenant, user and relevant query parameters in cache keys for personalized responses. The [TypeScript SDK](sdk/README.md#native-rate-limits-and-cache-fills) also exposes both methods over WebSockets and REST. See [measured write counts](TECHNICAL.md#native-rate-limits-and-cache-fills).
 
-**Upgrading from 0.3.0?** `getOrSet()` and `rateLimit()` now default to fast mode. Await each result. The object can reply before storage confirms the write. A storage failure can cause another cache miss or grant the same allowance again.
+## Write durability
 
-Use **`strict: true`** when a cache fill must be durable before you respond. Both ready values and loaders support it. A strict hit waits for pending writes to the cached value and preserves its TTL. For paid quotas or hard limits, set `strict: true` on every check for that key.
+**Upgrading from 0.3.0?** On `main`, `set()`, `incr()`, `getOrSet()` and `rateLimit()` default to fast mode, including through the optional bridge. [Build from source](#test-a-local-package) to use these options before the next release. Await each result. The operation runs atomically on the object, which can reply before storage confirms it. A failure during that interval can restore a stale value, repeat a counter number, cause another cache miss or grant the same allowance again.
+
+Use **`strict: true` on every write for a key** when losing an acknowledged write matters. Examples include locks, unique sequences and hard quotas. A strict cache hit waits for pending writes to the cached value and preserves its TTL.
 
 ```ts
+await db.set("page:home", html, { ex: 60 })
+const visits = await db.incr("visits")
+
+await db.set("session:" + id, session, { ex: 3600, strict: true })
+const sequence = await db.incr("sequence", { strict: true })
 const items = await db.getOrSet("catalog:public", loadCatalog, { ex: 300, strict: true })
-const page = await db.getOrSet("page:home", { title: "Home" }, { ex: 60, strict: true })
 const quota = await db.rateLimit("exports:" + userId, {
   limit: 10, windowMs: 60_000, strict: true,
 })
 ```
 
-Both modes see the same Redis keys. Regular writes such as `SET` and `DEL`, and transactions, still wait for storage confirmation. See the [SDK guide](sdk/README.md#native-rate-limits-and-cache-fills) for concurrency, fallback behavior and [background cache fills](sdk/README.md#background-cache-fills).
+Both modes see the same keys. Transactions, Lua scripts and other commands such as `DEL`, `SETEX` and `INCRBY` retain confirmed writes. A strict call cannot recover an earlier lost write. See the [SDK guide](sdk/README.md#set-and-incr) for fallback behavior, wire syntax and [background cache fills](sdk/README.md#background-cache-fills).
 
 ## Add it to a Worker
 
@@ -184,13 +190,27 @@ Restrict this prototype to trusted clients and disposable data. Token changes af
 
 ## Choosing a storage layout
 
-New databases use `DOREDIS_META_LAYOUT=integer` by default. In a [deployed comparison](TECHNICAL.md#page-growth-and-schema-tradeoff), 1 KiB strings used about 67% less SQLite space. A plain SET still wrote one row. For workloads dominated by 64–256 B values, set `DOREDIS_META_LAYOUT=blob` in Wrangler's `vars` before the first request to keep the smaller footprint at those sizes.
+Fast writes use the KV API of the same SQLite-backed object. Cloudflare controls that table's layout. In a [local workerd test](bench/limiter/strings.md#local-storage-footprint), 1 KiB values occupied **4.55×** their payload size in KV and **1.52×** with strict SQL writes. If you have many 1 KiB values and little space, use `strict: true` starting with the first insert. A strict write to an existing KV entry keeps it in KV.
+
+New databases use `DOREDIS_META_LAYOUT=integer` by default for the SQL table. In a [deployed comparison](TECHNICAL.md#page-growth-and-schema-tradeoff), 1 KiB strings used about 67% less SQLite space than with the blob layout. For SQL workloads dominated by 64–256 B values, set `DOREDIS_META_LAYOUT=blob` in Wrangler's `vars` before the first request to keep the smaller footprint at those sizes.
 
 The setting only applies when a database is created. Existing cf-doredis databases keep their layout, even after `FLUSHDB`. To switch layouts, restore a verified export into a fresh database. There is no automatic conversion. The [paid 10 GB limit](https://developers.cloudflare.com/durable-objects/platform/limits/) covers the entire SQLite database, including keys, indexes and page overhead.
 
-A string can hold **8 MB (8,000,000 bytes)**. A new string without expiry costs one row write. The key and value together can occupy 8,388,352 bytes, reserving 256 bytes for SQLite metadata. Requests and replies each have an 8 MiB budget. Send large values individually and use RPC or WebSockets for binary data. See [SDK limits](sdk/README.md#payload-limits).
+A string can hold **8 MB (8,000,000 bytes)**. Creating a string without expiry takes one KV put or one SQL row write. The key and value together can occupy 8,388,352 bytes, reserving 256 bytes for SQLite metadata. Requests and replies each have an 8 MiB budget. Send large values individually and use RPC or WebSockets for binary data. See [SDK limits](sdk/README.md#payload-limits).
 
 ## Benchmarks
+
+### SET and INCR
+
+With **both the Worker and Durable Object in Ashburn, Virginia (IAD)**, the fast default saved 13–14 ms at the median. The [deployed benchmark](bench/limiter/strings.md) timed 64 warm rounds per mode with fresh SDK sessions, changing 256 B values and a separate counter per mode. Each cell shows **p50 / p95 in milliseconds**.
+
+| Operation | Default | Strict |
+| --- | ---: | ---: |
+| SET | 6 / 8 | 19 / 21 |
+| SET EX | 5 / 8 | 19 / 22 |
+| INCR | 6 / 9 | 19 / 22 |
+
+After fast replies, a separate verification RPC waited another 12 ms median inside storage sync. Across eight bursts of 32 concurrent INCR calls, every burst returned 1 through 32 exactly once and persisted 32.
 
 ### Cache hits and rate limits
 
@@ -206,8 +226,8 @@ The [local workerd probe](bench/native.ts) also counted storage operations. Sixt
 | Admit in that window | 0 / 0 | 1 / 1 | 0 |
 | Deny in that window | 0 / 0 | 1 / 0 | 0 |
 | Start a strict window on another key | 3 / 2 | 1 / 0 | 0 |
-| Admit in that strict window | 2 / 1 | 0 / 0 | 0 |
-| Deny in that strict window | 1 / 0 | 0 / 0 | 0 |
+| Admit in that strict window | 2 / 1 | 1 / 0 | 0 |
+| Deny in that strict window | 1 / 0 | 1 / 0 | 0 |
 | Cache miss with a ready value and TTL | 1 / 0 | 1 / 2 | 0 |
 | Strict cache miss with a ready value and TTL | 3 / 2 | 1 / 0 | 0 |
 | 16 concurrent cache misses, one shared fill | 17 / 0 | 32 / 2 | 0 |
@@ -217,7 +237,7 @@ The SQL columns come from SQLite cursors. The KV columns count keys accessed thr
 
 ### Latency from deployed Workers
 
-**In both Ashburn runs, the second GET took 2 ms with cf-doredis and 5 ms with Upstash at the median.** First reads were close at 6–7 ms. Upstash had lower median latency for pipelines and writes with expiry.
+**In both Ashburn runs, the second GET took 2 ms with cf-doredis and 5 ms with Upstash at the median.** First reads were close at 6–7 ms. Upstash had lower median latency for pipelines and writes with expiry. These paired tests predate the fast default. The [new SET timings](#set-and-incr) come from a separate run without Upstash.
 
 On 19 December 2026 we timed the v0.3.0 `Redis.fromBinding()` RPC client and the Upstash REST SDK inside the same deployed Worker. Each cell shows **p50 / p95 in milliseconds** across 128 pairs. The first GET opens the RPC session. The next GET reads a different key in the same request. Both GETs and SET EX use 256 B values. The eight GETs form one pipeline of 4 KiB values. The three linked GETs look up a session, then a user, then a profile.
 
@@ -247,7 +267,7 @@ All 4,096 pairs passed validation. Timings exclude the trip from the user to the
 
 ### Write latency
 
-In a [separate Ashburn test](bench/writes/README.md), a raw SQLite update took 26 ms median and SET EX took 27 ms. Cloudflare waits for [storage confirmation](https://blog.cloudflare.com/sqlite-in-durable-objects/#fast-writes-with-output-gates) before releasing the reply. Eight independent SET EX calls took **186 ms sequentially and 28 ms together** with the SDK's default automatic batching. Use `await Promise.all(...)` on one client for independent calls, or `db.multi().exec()` for an atomic group.
+In an [earlier Ashburn test of confirmed writes](bench/writes/README.md), a raw SQLite update took 26 ms median and SET EX took 27 ms. Cloudflare waits for [storage confirmation](https://blog.cloudflare.com/sqlite-in-durable-objects/#fast-writes-with-output-gates) on that path. Eight independent SET EX calls took **186 ms sequentially and 28 ms together** with the SDK's default automatic batching. Use `await Promise.all(...)` on one client for independent calls, or `db.multi().exec()` for an atomic group.
 
 ### Current RPC client on local workerd
 

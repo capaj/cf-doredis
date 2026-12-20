@@ -16,7 +16,7 @@ import {
 } from "./schema.js";
 import { GLOB_PATTERN_TOO_LONG, WRONGTYPE, fail } from "./errors.js";
 import { MetaTable, type MetaRow, type Position } from "./meta.js";
-import type { CacheCheck, FastStrings, FastValue, LimitCheck, FastWrite } from "./fast-strings.js";
+import type { FastStrings, FastValue, LimitCheck, FastWrite, StringCheck } from "./fast-strings.js";
 import { type KeyType, encodeUtf8 } from "./types.js";
 
 const ABANDONED_CURSOR_AFTER_MS = 60_000;
@@ -303,42 +303,55 @@ export class Store {
     if (!this.fastStrings?.supports(key)) return undefined;
     const counter = this.fastStrings.get(key);
     if (counter) {
-      if (deadlineReached(counter.reset, this.now())) return { mode: "start" };
-      return counter.used === undefined ? undefined : { mode: "increment", counter };
+      if (deadlineReached(counter.reset, this.now())) return { mode: "fast" };
+      return counter.used === undefined ? undefined : { mode: "fast", counter };
     }
     const { row } = this.meta.locate(key);
-    if (!row) return { mode: "start" };
-    if (deadlineReached(row.expire_at, this.now())) return { mode: "replaceExpiredSql" };
+    if (!row) return { mode: "fast" };
+    if (deadlineReached(row.expire_at, this.now())) return { mode: "replaceSql" };
     return undefined;
   }
 
-  prepareCache(key: Uint8Array): CacheCheck | undefined {
+  prepareString(key: Uint8Array, strict: boolean): StringCheck | undefined {
     if (!this.fastStrings?.supports(key)) return undefined;
     const kv = this.fastStrings.get(key);
-    if (kv) return deadlineReached(kv.reset, this.now()) ? { mode: "start" } : { mode: "hit", value: fastBytes(kv) };
+    if (kv) {
+      const current = deadlineReached(kv.reset, this.now()) ? null :
+        kv.value !== undefined ? kv : { value: fastBytes(kv), reset: kv.reset };
+      return { mode: strict ? "confirm" : "fast", current };
+    }
+    if (strict) return undefined;
     const row = this.meta.byKey<MetaRow & {val: SqlValue}>("SELECT type, expire_at, val FROM meta", key).toArray()[0];
-    if (!row) return { mode: "start" };
-    if (deadlineReached(row.expire_at, this.now())) return { mode: "replaceExpiredSql" };
+    if (!row) return { mode: "fast", current: null };
+    if (deadlineReached(row.expire_at, this.now())) return { mode: "replaceSql", current: null };
     if (row.type !== "string") return undefined;
-    return { mode: "hit", value: asBytes(row.val) };
+    return { mode: "replaceSql", current: { value: asBytes(row.val), reset: row.expire_at } };
   }
 
   liveString(key: Uint8Array): (StoredMeta & { val: SqlValue | Uint8Array }) | undefined {
-    const row = this.liveRow<{ val: SqlValue }>(key, this.stringColumn + " AS val");
-    if (row) return row;
     const kv = this.fastStrings?.get(key);
-    if (!kv) return undefined;
+    if (!kv) return this.liveRow<{ val: SqlValue }>(key, this.stringColumn + " AS val");
     const meta = fastMeta(kv);
     this.#remember(key, meta);
     if (deadlineReached(kv.reset, this.now())) return undefined;
     return { ...meta, val: fastBytes(kv) };
   }
 
-  putFastString(key: Uint8Array, kv: FastValue, mode: FastWrite) {
-    if (mode === "replaceExpiredSql") this.drop(key);
-    this.fastStrings!.put(key, kv, mode);
+  putFastString(key: Uint8Array, kv: FastValue, mode: FastWrite, previous?: FastValue) {
+    if (mode === "replaceSql") {
+      this.drop(key);
+      previous = undefined;
+    }
+    this.fastStrings!.put(key, kv, mode, previous);
     this.#remember(key, fastMeta(kv));
-    if (mode === "start" || mode === "replaceExpiredSql") this.#schedule(kv.reset, mode === "start");
+    if (kv.reset !== previous?.reset) this.#schedule(kv.reset, mode === "fast");
+  }
+
+  clearForPastDeadline(key: Uint8Array, check: StringCheck) {
+    if (!check.current) return;
+    if (check.mode !== "fast") return this.drop(key);
+    this.fastStrings!.remove(key, check.current, true);
+    this.#remember(key, KEY_IS_ABSENT);
   }
 
   stringLength(key: Uint8Array): number {
@@ -361,7 +374,7 @@ export class Store {
   putString(key: Uint8Array, value: Uint8Array, deadline: number | null, previous: KeyType): void {
     const row = previous === "string" ? this.#metaRow(key) : undefined;
     if (row?.kv) {
-      this.fastStrings!.remove(key, row.expire_at);
+      this.fastStrings!.remove(key, row.kv);
     } else if (row?.expire_at === deadline) {
       this.meta.replaceValue(key, this.#position(key), value);
       return;
@@ -624,7 +637,7 @@ export class Store {
 
   #purge(key: Uint8Array, type: string, row?: StoredMeta): void {
     this.#remember(key, KEY_IS_ABSENT);
-    if (row?.kv) return this.fastStrings!.remove(key, row.expire_at);
+    if (row?.kv) return this.fastStrings!.remove(key, row.kv);
     this.meta.byKey("DELETE FROM meta", key);
 
     if (!this.tiered && type === "string") return;

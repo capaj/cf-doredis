@@ -130,7 +130,8 @@ async function suite(target:Target) {
       const cpuMs=mem.cpu!==undefined&&cpu.cpu!==undefined ? mem.cpu-cpu.cpu : undefined;
       rows.push({target,...c,concurrency:Math.min(concurrency,batches),size,n,errors,ops:Math.round((n-errors)*1000/elapsed),
         p50:p(50),p95:p(95),p99:p(99),elapsedMs:elapsed.toFixed(3),cpuMs,rss:mem.rss,
-        rowsRead:d.rowsRead,rowsWritten:d.rowsWritten,setAlarms:d.setAlarms,alarms:d.alarms,messages:d.messages,handlerMs:d.handlerMs});
+        rowsRead:d.rowsRead,rowsWritten:d.rowsWritten,kvReads:d.kvReads,kvWrites:d.kvWrites,
+        setAlarms:d.setAlarms,alarms:d.alarms,messages:d.messages,handlerMs:d.handlerMs});
       if(errors) throw new Error("Errors in measured case");
     }
     const csv=[Object.keys(rows[0]!).join(","),...rows.map(row=>Object.values(row).join(","))].join("\n")+"\n";

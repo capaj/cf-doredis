@@ -1,8 +1,8 @@
 import { commandBytes, MAX_BULK_BYTES, MAX_QUEUED_BYTES, MAX_QUEUED_COMMANDS, MAX_RESPONSE_BYTES } from "../sdk/limits.js";
 import { CacheFills } from "./cache.js";
 import { dispatch, internalErrorFor, keysOf, registry, satisfiesArity } from "./commands/index.js";
-import type { ConnState, Ctx } from "./commands/spec.js";
-import { fastCacheCommand, strictLimit } from "./commands/string.js";
+import { strictFlag, type ConnState, type Ctx } from "./commands/spec.js";
+import { fastCacheCommand } from "./commands/string.js";
 import { STRING_TOO_LONG } from "./errors.js";
 import { sizeOf } from "./reply.js";
 import type { SqlStorage } from "./schema.js";
@@ -40,7 +40,7 @@ export class Executor {
       if (transactional) {
         const spec = this.commands.get(name);
         queueBytes += commandBytes(argv);
-        if (!spec || name === "cache.fill" || !satisfiesArity(spec.arity, argv.length) ||
+        if (!spec || name === "cache.fill" || !satisfiesArity(spec, argv) ||
             commands.length > MAX_QUEUED_COMMANDS || queueBytes > MAX_QUEUED_BYTES) return EXECABORT;
       }
       names.push(name);
@@ -73,7 +73,7 @@ export class Executor {
 
   protected execute(conn: ConnState, name: string, argv: Command, now: number, insideTransaction: boolean): Reply {
     const {store, sql} = this.host;
-    const run = (prepared?: Pick<Ctx, "fastLimit" | "fastCache">) => {
+    const run = (prepared?: Pick<Ctx, "fastLimit" | "fastString">) => {
       const reply = dispatch({
         store, sql, now, conn, ...prepared, fills: this.fills, commands: this.commands,
         onWrite: (name, args, reply) => this.#onWrite(name, args, reply),
@@ -85,17 +85,20 @@ export class Executor {
     try {
       const readOnly = !store.tiered && (name === "get" || name === "mget" || name === "ping");
       if (readOnly) return run();
-      // transactionSync itself closes the output gate. A single KV put is already atomic.
-      if (name === "ratelimit" && argv.length >= 4 && argv.length <= 5 && !strictLimit(argv) &&
+      // transactionSync closes the output gate. KV writes submitted together before yielding are atomic.
+      if (name === "ratelimit" && argv.length >= 4 && argv.length <= 5 && !strictFlag(argv, 4) &&
           !this.fills.has(argv[1]!) && !this.hasWatchers()) {
         const fastLimit = store.prepareLimit(argv[1]!);
-        if (fastLimit) return fastLimit.mode === "replaceExpiredSql" ? this.atomically(() => run({fastLimit})) : run({fastLimit});
+        if (fastLimit) return fastLimit.mode === "replaceSql" ? this.atomically(() => run({fastLimit})) : run({fastLimit});
       }
-      if (fastCacheCommand(name, argv) && !this.hasWatchers()) {
-        const fastCache = store.prepareCache(argv[1]!);
-        if (fastCache) {
-          const fill = () => run({fastCache});
-          return fastCache.mode === "replaceExpiredSql" ? this.atomically(fill) : this.#withFills(fill);
+      const set = name === "set" && argv.length >= 3;
+      const incr = name === "incr" && (argv.length === 2 || argv.length === 3);
+      if ((set || incr || fastCacheCommand(name, argv)) && !this.hasWatchers()) {
+        const strict = (set && strictFlag(argv, 3)) || (incr && strictFlag(argv, 2));
+        const fastString = store.prepareString(argv[1]!, strict);
+        if (fastString) {
+          const write = () => run({fastString});
+          return fastString.mode === "fast" ? this.#withFills(write) : this.atomically(write);
         }
       }
       return this.atomically(run);

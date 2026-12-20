@@ -55,6 +55,7 @@ try {
   console.log(result);
   await Bun.write("bench/results/steady.json",JSON.stringify(result,null,2)+"\n");
   assert.equal(errors,0);
-  assert.equal(usage.rowsWritten,result.sets);
+  assert.equal(usage.rowsWritten,0);
+  assert.equal(usage.kvWrites,0);
   assert.equal(usage.messages,issued/batch);
 } finally { sockets.forEach(c=>c.close()) }

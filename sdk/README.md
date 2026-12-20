@@ -28,6 +28,27 @@ On a hit this sends three commands in two batches through one session. The initi
 
 For applications using just the two native methods, `using session = await stub.openSession()` exposes `session.rateLimit(...)` and `session.getOrSet(...)` directly. This form explicitly awaits session creation. Direct calls such as `stub.rateLimit(...)` remain available for one-off operations.
 
+## SET and INCR
+
+On `main` after v0.3.0, `set()` and `incr()` default to `strict: false`. Use the default for replaceable data or approximate counters. Each operation runs atomically, is visible immediately on the live object and can return before storage confirms persistence. A failure during this interval can lose a write. In particular, a counter can issue the same number again. Always await the reply.
+
+```ts
+await redis.set("page", html, { ex: 300 })
+const views = await redis.incr("views")
+
+await redis.set("session:" + id, session, { ex: 3600, strict: true })
+const sequence = await redis.incr("sequence", { strict: true })
+```
+
+Set `strict: true` on every relevant operation for authoritative state. This includes `SET NX` used for coordination. Both commands accept the option on individual calls, automatic batches and pipelines. A strict write in a batch can delay the whole response. If the connection fails after submission, the command may have executed even in strict mode. The SDK never replays that batch.
+
+- `set` retains `nx`, `xx`, `get`, `keepTtl`, `ex`, `px`, `exat` and `pxat`. A strict conditional SET that finds a fast value waits for pending writes, even when it leaves the value unchanged.
+- `incr` preserves the TTL, checks signed 64-bit overflow and returns a decimal string outside JavaScript's safe integer range.
+- The default uses the same object's KV API for keys up to 1,500 bytes. A changed SQL string moves to KV in a confirmed transaction on its first default write. Strict writes update a KV key in place and use SQL for a new key. See the [latency and storage measurements](../bench/limiter/strings.md).
+- Longer keys, collection replacements, registered WATCH clients, MULTI and Lua keep the confirmed transaction path. Separate commands such as `SETNX`, `SETEX`, `INCRBY`, `DECR`, `MSET` and `DEL` also keep confirmed writes.
+
+The optional bridge accepts trailing `STRICT` in `SET key value [options] STRICT` and `INCR key STRICT`. The default sends ordinary Redis syntax. The flag is a cf-doredis extension. Upgrade the object and the SDK together.
+
 ## Native rate limits and cache fills
 
 These are cf-doredis extensions. Both the [embedded binding](../README.md#native-rate-limiting-and-caching) and the cf-doredis SDK expose the same methods. Stock Redis and Upstash servers do not implement these commands.
@@ -86,7 +107,7 @@ The SDK manages `CACHE.FILL` internally. It is disallowed in MULTI. None of the 
 
 ## Background cache fills
 
-Await `rateLimit()`, locks, session changes and any write whose result determines the response. For independent writes, submit them together on one client to [share the wait for storage confirmation](../bench/writes/README.md). Use `multi().exec()` when they must be atomic.
+Await `rateLimit()`, locks, session changes and any write whose result determines the response. Use [strict mode](#set-and-incr) for writes that need confirmation. Submit independent strict writes together on one client to [share the wait for storage confirmation](../bench/writes/README.md). Use `multi().exec()` when they must be atomic.
 
 For replaceable data, the calling Worker can return an origin response while the cache write finishes. Pass a versioned key and keep the client inside the background task. Leaving an outer `using` scope would close the session while the write is pending.
 

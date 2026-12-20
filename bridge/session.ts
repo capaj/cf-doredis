@@ -808,11 +808,11 @@ export class SessionExecutor extends Executor {
         session.queueDirty = true;
         return unknownCommand(head, argv.slice(1));
       }
-      if (!satisfiesArity(registered.arity, argv.length)) {
+      if (!satisfiesArity(registered, argv)) {
         session.queueDirty = true;
         return wrongArity(head);
       }
-    } else if (!satisfiesArity(spec.arity, argv.length)) {
+    } else if (!satisfiesArity(spec, argv)) {
       session.queueDirty = true;
       return wrongArity(head);
     }
@@ -835,7 +835,7 @@ export class SessionExecutor extends Executor {
     argv: Command,
     now: number,
   ): readonly Reply[] {
-    if (!satisfiesArity(spec.arity, argv.length)) {
+    if (!satisfiesArity(spec, argv)) {
       if (session.inMulti) session.queueDirty = true;
       return [wrongArity(spec.name)];
     }
