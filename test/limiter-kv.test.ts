@@ -51,7 +51,7 @@ test("simulated loss of an unconfirmed increment can let another caller use the 
 });
 
 test("the published limiter table validates the raw samples, placement and burst budgets", async () => {
-  const run = await Bun.file(import.meta.dir + "/../bench/results/limiter.json").json();
+  const run = await Bun.file(import.meta.dir + "/../bench/results/limiter-default.json").json();
   const doc = await Bun.file(import.meta.dir + "/../bench/limiter/README.md").text();
   expect(doc).toContain(summary(run));
   run.checks[0].remaining[0] = 1;

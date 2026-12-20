@@ -4,6 +4,8 @@ export class Meter {
   readonly boot = crypto.randomUUID();
   rowsRead = 0;
   rowsWritten = 0;
+  kvReads = 0;
+  kvWrites = 0;
   statements = 0;
   setAlarms = 0;
   alarms = 0;

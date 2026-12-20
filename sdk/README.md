@@ -46,7 +46,11 @@ if (quota.success) {
 }
 ```
 
-**Rate limits.** The first accepted call starts a fixed window. Each call consumes `cost` units (default 1) only if it fits. The reply contains `success`, `limit`, `remaining` and `reset` (absolute Unix milliseconds). Denials preserve the remaining budget and deadline. All inputs are positive safe integers, with `cost <= limit`. The current call supplies the limit. Changing `windowMs` affects only the next window. Use dedicated keys and consistent options. A fixed window can allow two full bursts on opposite sides of its boundary.
+**Rate limits.** The first accepted call starts a fixed window. Each call consumes `cost` units (default 1) only if it fits. The reply contains `success`, `limit`, `remaining` and `reset` (absolute Unix milliseconds). Denials preserve the remaining budget and deadline. All numeric inputs are positive safe integers, with `cost <= limit`. The current call supplies the limit. Changing `windowMs` affects only the next window. Use dedicated keys and consistent options. A fixed window can allow two full bursts on opposite sides of its boundary.
+
+**Durability change since 0.3.0.** The default, `strict: false`, suits soft throttles. The object makes the decision atomically and can reply before the write is durable. A storage failure can let extra requests through. Use `await redis.rateLimit(key, { limit: 100, windowMs: 60_000, strict: true })` for every check of a hard quota. Both modes share one counter. A later strict call cannot recover an increment already lost. An interrupted call can still have executed, so avoid blind retries.
+
+The fast path uses the SQLite-backed object's KV API. Existing SQL counters retain their confirmed write behavior for the window. Transactions, keys over 1,500 bytes, active WATCH registrations and a cache lease on the same key also use the confirmed path. A batch that includes another confirmed write can delay the whole response. See [measurements and limitations](../bench/limiter/README.md).
 
 The counter is a Redis string with a TTL. `GET`, `PTTL` and `DEL` inspect and reset it. A live key of the wrong type, a persistent key, or an invalid counter produces an error. Both `rateLimit` and the ready-value form of `getOrSet` support automatic batching, pipelines and transactions.
 
@@ -62,7 +66,7 @@ The counter is a Redis string with a TTL. `GET`, `PTTL` and `DEL` inspect and re
 
 | Command | Reply |
 | --- | --- |
-| `RATELIMIT key limit windowMs [cost]` | `[allowed, limit, remaining, reset]` |
+| `RATELIMIT key limit windowMs [cost] [STRICT]` | `[allowed, limit, remaining, reset]` |
 | `GETORSET key value [EX seconds or PX milliseconds]` | `[inserted, value]` |
 | `CACHE.FILL key CLAIM leaseMs` | `[0, hit]`, `[1, token]` or `[2, remainingMs]` |
 | `CACHE.FILL key COMMIT token value [EX seconds or PX milliseconds]` | `[inserted, value]` |

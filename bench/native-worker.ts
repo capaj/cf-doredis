@@ -52,6 +52,7 @@ export default {
         return Response.json(page);
       }
       case "limit": return Response.json(await db.rateLimit("ip", {limit: 2, windowMs: 120_000}));
+      case "strict": return Response.json(await db.rateLimit("strict", {limit: 2, windowMs: 150_000, strict: true}));
       case "burst": {
         const results = await Promise.all(Array.from({length: 24}, () =>
           stub().rateLimit("burst", {limit: 7, windowMs: 120_000})));

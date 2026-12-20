@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { Redis } from "../bridge/client";
 import { local } from "./local";
-import { delta, metrics, type Endpoint } from "./probe";
+import { delta, metrics, wire, type Endpoint } from "./probe";
 
 async function check(endpoint: Endpoint, sessionsOnly = false) {
   const {url, token} = endpoint;
@@ -16,12 +16,14 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
     if (!res.ok) throw new Error(op + " failed " + res.status + " " + (await res.text()).slice(0, 400));
     return await res.json() as T;
   }
-  async function measure<T>(op: string, label: string, writes: number, alarms = 0) {
+  async function measure<T>(op: string, label: string, writes: number, alarms = 0, kvWrites = 0) {
     const before = await metrics(endpoint, db);
     const reply = await rpc<T>(op);
     const after = await metrics(endpoint, db);
     const cost = delta(before, after);
-    counts[label] = {rowsRead: cost.rowsRead!, rowsWritten: cost.rowsWritten!, setAlarms: cost.setAlarms!};
+    counts[label] = {rowsRead: cost.rowsRead!, rowsWritten: cost.rowsWritten!, setAlarms: cost.setAlarms!,
+      kvReads: after.kvReads! - before.kvReads!, kvWrites: after.kvWrites! - before.kvWrites!};
+    assert.equal(counts[label]!.kvWrites, kvWrites, label + " KV writes");
     assert.equal(cost.rowsWritten, writes, label + " SQL writes");
     assert.equal(cost.setAlarms, alarms, label + " alarm writes");
     assert.equal(cost.alarms, 0);
@@ -53,12 +55,15 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
       return sample;
     }
     type Limit = Awaited<ReturnType<Redis["rateLimit"]>>;
-    const first = await measure<Limit>("limit", "first", 2, 1);
+    const first = await measure<Limit>("limit", "first", 0, 1, 2);
     assert.deepEqual(first, {success: true, limit: 2, remaining: 1, reset: first.reset});
     assert.ok(Number.isSafeInteger(first.reset));
-    assert.deepEqual(await measure("limit", "accepted", 1), {...first, remaining: 0});
+    assert.deepEqual(await measure("limit", "accepted", 0, 0, 1), {...first, remaining: 0});
     assert.deepEqual(await measure("limit", "denied", 0), {...first, success: false, remaining: 0});
-    const burst = await measure<Limit[]>("burst", "24 requests", 8);
+    const strict = await measure<Limit>("strict", "strict first", 2);
+    assert.deepEqual(await measure("strict", "strict accepted", 1), {...strict, remaining: 0});
+    assert.deepEqual(await measure("strict", "strict denied", 0), {...strict, success: false, remaining: 0});
+    const burst = await measure<Limit[]>("burst", "24 requests", 0, 0, 8);
     assert.equal(burst.filter(r => r.success).length, 7);
     assert.equal(new Set(burst.map(r => r.reset)).size, 1);
     assert.deepEqual(await measure("value", "value miss", 2), {v: 1});
@@ -77,7 +82,7 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
       assert.equal(await measure("large", "8 MB RPC round trip", 1), 8_000_000);
     }
     const stats = (messages: number, commands: number) => ({connections: 1, messages, commands});
-    const session = await measure<{quota: Limit}>("session", "mixed SDK session", 7);
+    const session = await measure<{quota: Limit}>("session", "mixed SDK session", 5, 0, 2);
     assert.deepEqual(session, {
       ok: "OK", id: "user", quota: {success: true, remaining: 4, limit: 5, reset: session.quota.reset},
       user: {name: "Ada"}, hits: [{name: "Ada"}, 1], counts: [1, 2], stats: stats(5, 9),
@@ -88,7 +93,7 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
     assert.deepEqual(await measure("session-parallel", "16 in flight", 16), {
       replies: Array.from({length: 16}, (_, i) => i + 1), stats: stats(16, 16),
     });
-    assert.deepEqual(await measure("session-native", "native target", 3), {remaining: 3});
+    assert.deepEqual(await measure("session-native", "native target", 2, 0, 1), {remaining: 3});
     const shared = await Promise.all(Array.from({length: 8}, () => rpc<{ran: boolean, value: string}>("shared")));
     assert.equal(shared.filter(r => r.ran).length, 1);
     assert.equal(new Set(shared.map(r => r.value)).size, 1);
@@ -104,6 +109,49 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
     }, {ex: 60})));
     assert.deepEqual(mixed, ["shared", "shared"]);
     assert.equal(loads, 1);
+    const options = { limit: 5, windowMs: 120_000 };
+    const strictUpdate = await rest.rateLimit("ip", {...options, strict: true, cost: 2});
+    assert.deepEqual(strictUpdate, {success: true, limit: 5, remaining: 1, reset: first.reset});
+    assert.deepEqual(await ws.multi().rateLimit("ip", options).get("ip").exec(),
+      [{...strictUpdate, remaining: 0}, 5]);
+    assert.deepEqual(await ws.rateLimit("ip", {...options, strict: true}),
+      {...strictUpdate, success: false, remaining: 0});
+    const watcher = await wire(endpoint, db);
+    try {
+      const read = async (command: string) => new TextDecoder().decode(await watcher.send(command));
+      for (const [limit, expected] of [[5, "*1\r\n$1\r\n5\r\n"], [6, "*-1\r\n"]] as const) {
+        assert.equal(await read("WATCH ip"), "+OK\r\n");
+        assert.equal(await read("MULTI"), "+OK\r\n");
+        assert.equal(await read("GET ip"), "+QUEUED\r\n");
+        assert.equal((await rest.rateLimit("ip", {...options, limit})).success, limit === 6);
+        assert.equal(await read("EXEC"), expected);
+      }
+    } finally { watcher.close() }
+    if (!Bun.argv.includes("--bounded")) {
+      await assert.rejects(ws.multi().rateLimit("ip", {...options, limit: 7})
+        .get("large").get("large").exec(), /internal error|exceeds/i);
+      assert.equal(await rest.get("ip"), 6);
+    }
+    const binary = new Uint8Array([0, 255, 0, 254]);
+    assert.deepEqual(await ws.pipeline().rateLimit(binary, options).get(binary).incr(binary)
+      .get(binary).del(binary).exec().then(items => items.slice(1)), [1, 2, 2, 1]);
+    assert.equal(await ws.get(binary), null);
+    assert.ok(await ws.pttl("ip") > 0);
+    const keys = await rest.keys("*");
+    assert.equal(keys.length, await rest.dbsize());
+    assert.ok(keys.includes("ip") && keys.includes("burst") && keys.includes("strict"));
+    let cursor = "0";
+    const seen: string[] = [];
+    do {
+      const [next, page] = await ws.scan(cursor, {count: 1, type: "string"});
+      cursor = String(next);
+      seen.push(...page);
+      assert.ok(seen.length <= keys.length);
+    } while (cursor !== "0");
+    assert.deepEqual(seen.sort(), keys.sort());
+    await ws.flushdb();
+    assert.equal(await rest.dbsize(), 0);
+    assert.equal(await rest.get("ip"), null);
     console.log("Native checks passed");
     console.table(counts);
     return counts;

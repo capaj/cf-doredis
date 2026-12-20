@@ -1,7 +1,13 @@
 import { RedisError, TransportError, type Call } from "./protocol.js";
 
 type Key = string | Uint8Array;
-export type RateLimitOptions = { limit: number; windowMs: number; cost?: number };
+export type RateLimitOptions = {
+  limit: number;
+  windowMs: number;
+  cost?: number;
+  /** Wait for durable storage confirmation. Defaults to false for soft throttling. */
+  strict?: boolean;
+};
 export type RateLimitResult = { success: boolean; limit: number; remaining: number; reset: number };
 export type GetOrSetOptions = {
   ex?: number;
@@ -22,9 +28,11 @@ function duration(name: string, value: number, scale = 1) {
   return integer(name, value, 1, Math.floor((8_640_000_000_000_000 - Date.now()) / scale));
 }
 
-export function rateLimitArgs(key: Key, { limit, windowMs, cost }: RateLimitOptions) {
+export function rateLimitArgs(key: Key, { limit, windowMs, cost, strict = false }: RateLimitOptions) {
+  if (typeof strict !== "boolean") throw new TypeError("strict must be a boolean");
   const args = ["RATELIMIT", key, integer("limit", limit), duration("windowMs", windowMs)];
   if (cost !== undefined) args.push(integer("cost", cost, 1, limit));
+  if (strict) args.push("STRICT");
   return args;
 }
 

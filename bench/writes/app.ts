@@ -58,7 +58,7 @@ async function sample(stub: DurableObjectStub<WriteDB>, trial: Trial, value: str
       if (await db.set("anchor", value, { nx: true, ex: ttl.ex }) !== null) throw new Error("NX failed");
       break;
     case "limit":
-      if (!(await db.rateLimit("limit", { limit: 10000, windowMs: 1800000 })).success) throw new Error("Denied");
+      if (!(await db.rateLimit("limit", { limit: 10000, windowMs: 1800000, strict: true })).success) throw new Error("Denied");
       break;
     case "automatic": case "multi": case "sequential": {
       const results = [];

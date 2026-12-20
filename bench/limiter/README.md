@@ -1,49 +1,54 @@
-# Rate limiting with unconfirmed Durable Object KV writes
+# Fast and strict rate limiting
 
-**Use this technique for a soft throttle only.** An admitted request took 5 ms median with `allowUnconfirmed` and 14 ms with either confirmed KV or cf-doredis SQL. The counter updates immediately on the live object. If a pending write fails, a replacement object can issue the same allowance again. The published `rateLimit()` API keeps its confirmed SQL behavior.
+The default `rateLimit()` returned an admission in **6 ms median**. With `strict: true`, the median was **22 ms**. Both modes coordinate a fixed window on one Durable Object. Fast mode permits an early response, so a failed pending write can let extra requests through. Choose strict mode for every call against a hard quota.
 
-[KV prototype](kv.ts) · [Worker](app.ts) · [Driver](run.ts) · [Raw samples](../results/limiter.json)
+[Implementation](../../src/limits.ts) · [Worker](app.ts) · [Driver](run.ts) · [Raw samples](../results/limiter-default.json) · [Earlier prototype data](../results/limiter.json)
 
 ## Results
 
-On 20 December 2026 the calling Worker and the same SQLite-backed Durable Object both reported **Ashburn, Virginia (IAD)**. Both clients used a binding. The table shows **p50 / p95 milliseconds**, nearest rank over 64 measured rounds per path following one warmup. Each operation used its own key and an existing 15-minute window. All trials except the last two admitted one request.
+On 20 December 2026 both the calling Worker and the SQLite-backed Durable Object reported **Ashburn, Virginia (IAD)**. The Worker used a binding. The table shows **p50 / p95 milliseconds**, nearest rank over 64 measured rounds per path following one warmup. The SDK cases used `Redis.fromBinding()`. The controls used direct RPC on the same object. Each case had a dedicated key with a 15-minute window. The new-window case used a fresh key on each round. The switch case warmed up in fast mode and then requested confirmation on every measured call.
 
 | Operation | Decision (ms) | Follow-up sync (ms) |
 | --- | ---: | ---: |
-| cf-doredis SQL via SDK | 14 / 16 | 0 / 0 |
-| cf-doredis SQL via direct RPC | 14 / 16 | 0 / 0 |
-| DO KV, confirmed | 14 / 16 | 0 / 0 |
-| DO KV, allowUnconfirmed | 5 / 7 | 7 / 8 |
-| DO KV, allowUnconfirmed with sync before reply | 14 / 16 | 0 / 0 |
-| DO KV, allowUnconfirmed plus a confirmed SQL write | 14 / 17 | 0 / 0 |
+| SDK default, open window | 6 / 9 | 14 / 15 |
+| SDK default, new window | 6 / 9 | 14 / 15 |
+| SDK strict, open window | 22 / 25 | 0 / 0 |
+| SDK strict on a window started in fast mode | 22 / 25 | 0 / 0 |
+| cf-doredis SQL via direct RPC | 22 / 26 | 0 / 0 |
+| DO KV, confirmed | 22 / 25 | 0 / 0 |
+| DO KV, allowUnconfirmed | 5 / 8 | 14 / 15 |
+| DO KV, allowUnconfirmed inside transactionSync | 22 / 25 | 0 / 0 |
+| DO KV, allowUnconfirmed with sync before reply | 22 / 24 | 0 / 0 |
+| DO KV, allowUnconfirmed plus a confirmed SQL write | 22 / 25 | 0 / 0 |
+| SDK default, denied | 6 / 8 | 0 / 0 |
 | SQL, denied | 5 / 8 | 0 / 0 |
-| DO KV, denied | 5 / 7 | 0 / 0 |
+| DO KV, denied | 5 / 8 | 0 / 0 |
 
-Unconfirmed KV returned sooner than confirmed KV in 64 of 64 rounds. The follow-up sync took measurable time in 64 of those 64 unconfirmed trials.
+The SDK default returned sooner than strict mode in 64 of 64 rounds. The follow-up sync took measurable time in 64 of those 64 default trials.
 
-**Decision** is the interval in the deployed Worker around the rate-limit RPC. The SDK case used `Redis.fromBinding()`. The others used direct methods on the same object. **Follow-up sync** is the time spent awaiting `storage.sync()` inside a separate verification RPC after the Worker received the decision. It excludes the intervening network trip. The two columns have different timing boundaries. The verification call checked usage and the reset time before the next trial. Do not add that call to a latency-sensitive application.
+**Decision** covers the SDK or direct method call as timed in the deployed Worker. **Follow-up sync** measures time awaiting `storage.sync()` inside a separate verification RPC after the Worker received the decision. It excludes the intervening network trip. The verification call checked the stored count and deadline before each next trial. Do not add this verification call to a latency-sensitive application.
 
-The driver rotated the trial order and checked the Worker execution header on every response. [Location probes](../duel/location.ts) from both sides matched before and after the run. The two controls that waited for confirmation, either explicitly or by adding a normal SQL mutation in the same RPC, lost the latency advantage. Denials needed no write. These measurements cover a warm object in one location. They do not measure throughput under load or the probability of losing a write.
+The driver rotated the trial order and checked the Worker execution header on every response. [Location probes](../duel/location.ts) from both sides matched before and after the run. These are warm, single-caller timings for one placement. Starting a new window here did not require moving the already scheduled alarm. Neither cold starts nor sustained throughput are measured. Confirmation latency varied between deployments. The [earlier experiment](../results/limiter.json) measured 14 ms median with confirmed writes.
 
-## Concurrency and failure
+## Why the fast path works
 
-In eight separate bursts, the Worker issued 32 concurrent unconfirmed KV calls on a fresh key with an allowance of eight. Each burst admitted exactly eight and denied 24. Successful calls reported each remaining balance from zero through seven once. All replies in each burst shared one deadline and the final synced count was eight.
+The [production limiter](../../src/limits.ts) reads the object's KV storage synchronously and submits a single atomic `storage.put(entries, {allowUnconfirmed: true})` before another request can interleave. It waits for the put promise to handle backpressure. Cloudflare's [asynchronous KV API](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#asynchronous-kv-api) allows the decision to leave before storage confirms persistence. The Worker still awaits the decision before admitting the caller.
 
-The [prototype](kv.ts) reads `ctx.storage.kv.get()` synchronously, checks the cost and submits `ctx.storage.put(key, state, { allowUnconfirmed: true })` before yielding. This prevents another request from interleaving between the read and submission. It awaits the put promise for backpressure. Cloudflare's [asynchronous KV API](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#asynchronous-kv-api) allows the response to leave before storage confirms persistence. The synchronous `ctx.storage.kv.put()` method does not take this flag.
+The [direct KV control](kv.ts) isolates that option. Wrapping the unconfirmed write in `transactionSync()`, calling `sync()` before replying or adding a confirmed SQL mutation to the same RPC each removed the latency advantage. The production implementation keeps confirmed transactions for MULTI, WATCH bookkeeping, cache leases on the same key and existing SQL keys. A confirmed write in a shared batch can delay the whole response.
 
-The Worker still waits for the allow or deny decision. Returning first and scheduling the decision with `waitUntil()` would defeat enforcement. If the live object loses the last increment before confirmation, the next caller could receive the same last slot again. The [local test](../../test/limiter-kv.test.ts) simulates this by restoring the last confirmed state. No failures were injected on Cloudflare. Keep confirmed writes for hard caps and paid quotas.
+## Concurrency, expiry and failure
 
-## Integration limits
+In eight separate bursts, the Worker issued 32 concurrent calls to the default `RedisDO.rateLimit()` on a fresh key with an allowance of eight. Each burst admitted exactly eight and denied 24. Successful calls reported each remaining balance from zero through seven once. All replies in each burst shared one deadline and the final synced count was eight.
 
-- The SQLite-backed object already supports KV. Its [hidden table](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/) is separate from the Redis keyspace. GET, PTTL, DEL, FLUSHDB, WATCH and Redis transactions do not manage these counters.
-- Entries carry a reset time and restart on next access. The disposable experiment uses a bounded key set. A public API would need bounded cleanup for abandoned keys because DO KV has no automatic per-key expiry.
-- The [same row billing](https://developers.cloudflare.com/durable-objects/platform/pricing/#sqlite-storage-backend) applies to DO KV. The prototype calls put once per admission and never on denial. The hidden table has no SQL cursor for direct row metering. No savings in storage charges are assumed.
+The production limiter shares the Redis keyspace. GET, PTTL and DEL see the same key in either mode. A new fast window stores a counter and a deadline marker together. Later admissions update the counter alone. Denials perform no writes. The existing alarm reclaims stale records in bounded batches. See [storage details and cost caveats](../../TECHNICAL.md#native-rate-limits-and-cache-fills) and the [local tests](../../test/fast-limits.test.ts).
+
+The [failure simulation](../../test/limiter-kv.test.ts) restores an earlier confirmed state to show how a lost pending grant can be issued twice. We injected no failures on Cloudflare. The benchmark cannot estimate how often a write might be lost.
 
 ## Reproduce
 
 From a full checkout, run `bun install --frozen-lockfile`, then `bun bench/limiter/summary.ts` or `bun test test/limiter-kv.test.ts` offline.
 
-Live runs consume Cloudflare resources. Use Wrangler with `CLOUDFLARE_ACCOUNT_ID` and your own `WORKERS_SUBDOMAIN` label. Choose a fresh unused name and an empty ignored directory. One run includes 65 rounds of eight decisions including warmup, 256 decisions in bursts and separate verification calls.
+Live runs consume Cloudflare resources. Use Wrangler with `CLOUDFLARE_ACCOUNT_ID` and your own `WORKERS_SUBDOMAIN` label. Choose a fresh unused name and an empty ignored directory. One run includes 65 rounds of 13 decisions including warmup, 256 decisions in bursts and separate verification calls.
 
 ```sh
 umask 077

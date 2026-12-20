@@ -1,4 +1,5 @@
-export const trials = ["sdk", "sql", "confirmed", "unconfirmed", "sync", "mixed", "sqlDenied", "kvDenied"] as const;
+export const trials = ["fast", "fresh", "sdk", "switch", "sql", "confirmed", "unconfirmed", "wrapped", "sync", "mixed",
+  "fastDenied", "sqlDenied", "kvDenied"] as const;
 export type Trial = typeof trials[number];
 export const rounds = 64;
 export const bursts = 8;

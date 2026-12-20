@@ -16,6 +16,7 @@ import {
 } from "./schema.js";
 import { GLOB_PATTERN_TOO_LONG, WRONGTYPE, fail } from "./errors.js";
 import { MetaTable, type MetaRow, type Position } from "./meta.js";
+import type { FastLimits, LimitCheck, LimitWrite } from "./limits.js";
 import { type KeyType, encodeUtf8 } from "./types.js";
 
 const ABANDONED_CURSOR_AFTER_MS = 60_000;
@@ -186,8 +187,10 @@ const NO_MEMOIZED_EPOCH = Number.NaN;
 
 const KEY_IS_ABSENT = null;
 
+type StoredMeta = MetaRow & { used?: number };
+
 interface KeyPageRow extends MetaRow {
-  key: SqlValue;
+  key: SqlValue | Uint8Array;
   position?: string;
 }
 
@@ -207,17 +210,18 @@ export class Store {
   readonly meta: MetaTable;
   readonly #clock: () => number;
   #memoizedKey: Uint8Array | null = null;
-  #memoizedRow: MetaRow | typeof KEY_IS_ABSENT = KEY_IS_ABSENT;
+  #memoizedRow: StoredMeta | typeof KEY_IS_ABSENT = KEY_IS_ABSENT;
   #memoizedPosition: Position | undefined;
   #memoizedAt = NO_MEMOIZED_EPOCH;
 
   #pendingExpiry: number | null = null;
+  #unconfirmedExpiry = false;
   #commandTime: number | undefined;
 
   readonly tiered: boolean = false;
   protected readonly stringColumn: string = "val";
 
-  constructor(sql: SqlStorage, clock: () => number = Date.now, initial?: MetaLayout) {
+  constructor(sql: SqlStorage, clock: () => number = Date.now, initial?: MetaLayout, readonly limits?: FastLimits) {
     this.sql = sql;
     this.#clock = clock;
     this.meta = new MetaTable(sql, this.initialize(sql, initial));
@@ -240,17 +244,22 @@ export class Store {
   rollback(): void {
     this.#forgetEveryKey();
     this.#pendingExpiry = this.nextExpiry();
+    this.#unconfirmedExpiry = false;
   }
+
+  get unconfirmedExpiry() { return this.#unconfirmedExpiry; }
 
   takeExpiry(): number | null {
     const at = this.#pendingExpiry;
     this.#pendingExpiry = null;
+    this.#unconfirmedExpiry = false;
     return at;
   }
 
-  #schedule(at: number | null): void {
+  #schedule(at: number | null, unconfirmed = false): void {
     if (at !== null && (this.#pendingExpiry === null || at < this.#pendingExpiry)) {
       this.#pendingExpiry = at;
+      this.#unconfirmedExpiry = unconfirmed;
     }
   }
 
@@ -263,6 +272,14 @@ export class Store {
   }
 
   transfer(from: Uint8Array, to: Uint8Array, type: Exclude<KeyType, "none">, copy: boolean): void {
+    if (type === "string" && this.limits) {
+      const source = this.#metaRow(from);
+      if (source?.used !== undefined) {
+        this.putString(to, encodeUtf8(String(source.used)), source.expire_at, "none");
+        if (!copy) this.drop(from);
+        return;
+      }
+    }
     if (type !== "string") this.transferPayload(from, to, type, copy);
     this.meta.transfer(from, to, this.#position(to), copy);
     this.#forgetEveryKey();
@@ -277,15 +294,42 @@ export class Store {
     this.sql.exec(query, to, from);
   }
 
-  liveString(key: Uint8Array) {
-    return this.liveRow<{ val: SqlValue }>(key, this.stringColumn + " AS val");
+  prepareLimit(key: Uint8Array): LimitCheck | undefined {
+    if (!this.limits?.supports(key)) return undefined;
+    const counter = this.limits.get(key);
+    if (counter) return counter.expire_at > this.now() ? { mode: "increment", counter } : { mode: "start" };
+    const { row } = this.meta.locate(key);
+    if (!row) return { mode: "start" };
+    if (deadlineReached(row.expire_at, this.now())) return { mode: "replaceExpiredSql" };
+    return undefined;
+  }
+
+  liveString(key: Uint8Array): (StoredMeta & { val: SqlValue | Uint8Array }) | undefined {
+    const row = this.liveRow<{ val: SqlValue }>(key, this.stringColumn + " AS val");
+    if (row) return row;
+    const counter = this.limits?.get(key);
+    if (!counter) return undefined;
+    this.#remember(key, counter);
+    if (counter.expire_at <= this.now()) return undefined;
+    return { ...counter, val: encodeUtf8(String(counter.used)) };
+  }
+
+  putLimit(key: Uint8Array, used: number, reset: number, mode: LimitWrite) {
+    if (mode === "replaceExpiredSql") this.drop(key);
+    this.limits!.put(key, used, reset, mode);
+    this.#remember(key, { type: "string", expire_at: reset, used });
+    if (mode === "start" || mode === "replaceExpiredSql") this.#schedule(reset, mode === "start");
   }
 
   stringLength(key: Uint8Array): number {
+    const used = this.limits && this.#metaRow(key)?.used;
+    if (used !== undefined) return String(used).length;
     return this.meta.byKey<CountRow>(`SELECT length(${this.stringColumn}) AS n FROM meta`, key).one().n;
   }
 
   updateString(key: Uint8Array, value: Uint8Array): void {
+    const row = this.limits && this.#metaRow(key);
+    if (row?.used !== undefined) return this.putString(key, value, row.expire_at, "string");
     this.meta.byKey("UPDATE meta SET val = ?", key, value);
   }
 
@@ -295,7 +339,10 @@ export class Store {
   }
 
   putString(key: Uint8Array, value: Uint8Array, deadline: number | null, previous: KeyType): void {
-    if (previous === "string" && this.#metaRow(key)?.expire_at === deadline) {
+    const row = previous === "string" ? this.#metaRow(key) : undefined;
+    if (row?.used !== undefined) {
+      this.limits!.remove(key, row.expire_at!);
+    } else if (row?.expire_at === deadline) {
       this.meta.replaceValue(key, this.#position(key), value);
       return;
     }
@@ -315,7 +362,7 @@ export class Store {
     const row = this.#metaRow(key, nowMs);
     if (row === undefined) return "none";
     if (deadlineReached(row.expire_at, nowMs)) {
-      this.#purge(key, row.type);
+      this.#purge(key, row.type, row);
       return "none";
     }
     return row.type as KeyType;
@@ -382,7 +429,7 @@ export class Store {
   drop(key: Uint8Array): boolean {
     const type = this.typeOf(key);
     if (type === "none") return false;
-    this.#purge(key, type);
+    this.#purge(key, type, this.#metaRow(key));
     return true;
   }
 
@@ -393,8 +440,13 @@ export class Store {
   expireAt(key: Uint8Array, atMs: number | null): boolean {
     const type = this.typeOf(key);
     if (type === "none") return false;
+    const row = this.#metaRow(key);
     if (deadlineReached(atMs, this.now())) {
-      this.#purge(key, type);
+      this.#purge(key, type, row);
+      return true;
+    }
+    if (row?.used !== undefined) {
+      this.putString(key, encodeUtf8(String(row.used)), atMs, "string");
       return true;
     }
     this.meta.byKey("UPDATE meta SET expire_at = ?", key, atMs);
@@ -419,17 +471,17 @@ export class Store {
     const type = this.typeOf(key);
     if (type === "none") return false;
     if (this.#metaRow(key)?.expire_at == null) return false;
-    this.meta.byKey("UPDATE meta SET expire_at = NULL", key);
-    this.#remember(key, { type, expire_at: null });
-    return true;
+    return this.expireAt(key, null);
   }
 
   nextExpiry(): number | null {
-    return this.sql
+    const at = this.sql
       .exec<{ at: number | null }>(
         `SELECT MIN(expire_at) AS at FROM ${TABLE_META} WHERE expire_at IS NOT NULL`,
       )
       .one().at;
+    const next = this.limits?.nextExpiry() ?? null;
+    return at === null ? next : Math.min(at, next ?? at);
   }
 
   sweep(nowMs: number = this.now(), limit = Number.MAX_SAFE_INTEGER): number {
@@ -443,7 +495,7 @@ export class Store {
       expired.push({ key: asBytes(key as SqlValue), type: type as string });
     }
     for (const row of expired) this.#purge(row.key, row.type);
-    return expired.length;
+    return expired.length + (this.limits?.sweep(nowMs, limit - expired.length) ?? 0);
   }
 
   scan(
@@ -477,7 +529,7 @@ export class Store {
       examinedLast = row.position ?? key;
 
       if (deadlineReached(row.expire_at, nowMs)) {
-        expired.push({ key, type: row.type });
+        if (!this.limits?.isCursor(row.position)) expired.push({ key, type: row.type });
       } else if (
         (type === undefined || row.type === type) &&
         (pattern === null || matchGlob(pattern, key))
@@ -501,6 +553,7 @@ export class Store {
 
   flush(): void {
     this.#forgetEveryKey();
+    this.limits?.clear();
     this.sql.exec(`DELETE FROM ${TABLE_META}`);
     for (const table of DATA_TABLES) {
       if (this.tiered || table !== TABLE_STRING) this.sql.exec(`DELETE FROM ${table}`);
@@ -508,16 +561,23 @@ export class Store {
     this.sql.exec(`DELETE FROM ${TABLE_SCAN_CURSOR}`);
   }
 
+  *liveLimits() {
+    if (!this.limits) return;
+    for (const row of this.limits.entries()) if (row.expire_at > this.now()) yield row;
+  }
+
   dbsize(): number {
-    return this.sql
+    let count = this.sql
       .exec<CountRow>(
         `SELECT COUNT(*) AS n FROM ${TABLE_META} WHERE expire_at IS NULL OR expire_at > ?`,
         this.now(),
       )
       .one().n;
+    for (const _ of this.liveLimits()) count++;
+    return count;
   }
 
-  #remember(key: Uint8Array, row: MetaRow | typeof KEY_IS_ABSENT, nowMs = this.now(), position?: Position): void {
+  #remember(key: Uint8Array, row: StoredMeta | typeof KEY_IS_ABSENT, nowMs = this.now(), position?: Position): void {
     this.#memoizedKey = key;
     this.#memoizedRow = row;
     this.#memoizedPosition = position;
@@ -529,18 +589,20 @@ export class Store {
     this.#memoizedAt = NO_MEMOIZED_EPOCH;
   }
 
-  #metaRow(key: Uint8Array, nowMs = this.now()): MetaRow | undefined {
+  #metaRow(key: Uint8Array, nowMs = this.now()): StoredMeta | undefined {
     if (this.#memoizedKey === key && this.#memoizedAt === nowMs) {
       return this.#memoizedRow ?? undefined;
     }
 
     const { row, position } = this.meta.locate(key);
-    this.#remember(key, row, nowMs, position);
-    return row ?? undefined;
+    const found = row ?? this.limits?.get(key);
+    this.#remember(key, found ?? KEY_IS_ABSENT, nowMs, position);
+    return found;
   }
 
-  #purge(key: Uint8Array, type: string): void {
+  #purge(key: Uint8Array, type: string, row?: StoredMeta): void {
     this.#remember(key, KEY_IS_ABSENT);
+    if (row?.used !== undefined) return this.limits!.remove(key, row.expire_at!);
     this.meta.byKey("DELETE FROM meta", key);
 
     if (!this.tiered && type === "string") return;
@@ -558,16 +620,21 @@ export class Store {
   }
 
   #keyPage(after: Uint8Array | string | null, limit: number): KeyPageRow[] {
+    if (this.limits?.isCursor(after)) return Array.from(this.limits.entries(after, limit));
     const order = this.meta.integer ? "id" : "key";
     const position = this.meta.integer ? ", CAST(id AS TEXT) AS position" : "";
     const where = after === null ? "" : ` WHERE ${order} > ?`;
-    return this.sql
+    const rows = this.sql
       .exec<KeyPageRow>(
         `SELECT key, type, expire_at${position} FROM ${TABLE_META}${where} ORDER BY ${order} LIMIT ?`,
         ...(after === null ? [] : [after]),
         limit,
       )
       .toArray();
+    if (this.limits && rows.length < limit) {
+      for (const row of this.limits.entries(undefined, limit - rows.length)) rows.push(row);
+    }
+    return rows;
   }
 
   #resumePosition(cursor: number): Uint8Array | string | null {

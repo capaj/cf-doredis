@@ -13,10 +13,15 @@ type Run = {
 };
 
 const labels: Record<Trial, string> = {
-  sdk: "cf-doredis SQL via SDK",
+  fast: "SDK default, open window",
+  fresh: "SDK default, new window",
+  sdk: "SDK strict, open window",
+  switch: "SDK strict on a window started in fast mode",
+  fastDenied: "SDK default, denied",
   sql: "cf-doredis SQL via direct RPC",
   confirmed: "DO KV, confirmed",
   unconfirmed: "DO KV, allowUnconfirmed",
+  wrapped: "DO KV, allowUnconfirmed inside transactionSync",
   sync: "DO KV, allowUnconfirmed with sync before reply",
   mixed: "DO KV, allowUnconfirmed plus a confirmed SQL write",
   sqlDenied: "SQL, denied",
@@ -51,22 +56,22 @@ export function summary(run: Run) {
   for (const trial of trials) {
     const samples = observations.map(row => row[trial]);
     for (const [i, sample] of samples.entries()) {
-      assert.equal(sample.used, trial.endsWith("Denied") ? 1 : i + 2);
-      assert.equal(sample.reset, samples[0]!.reset);
+      assert.equal(sample.used, trial.endsWith("Denied") || trial === "fresh" ? 1 : i + 2);
+      if (trial !== "fresh") assert.equal(sample.reset, samples[0]!.reset);
       assert(sample.reset > Date.parse(run.finished));
     }
     const decision = times(samples.map(s => s.ms));
     const sync = times(samples.map(s => s.syncMs));
     lines.push(`| ${labels[trial]} | ${decision} | ${sync} |`);
   }
-  const pending = observations.filter(row => row.unconfirmed.syncMs > 0).length;
-  const faster = observations.filter(row => row.unconfirmed.ms < row.confirmed.ms).length;
-  lines.push("", `Unconfirmed KV returned sooner than confirmed KV in ${faster} of ${rounds} rounds. ` +
-    `The follow-up sync took measurable time in ${pending} of those ${rounds} unconfirmed trials.`);
+  const pending = observations.filter(row => row.fast.syncMs > 0).length;
+  const faster = observations.filter(row => row.fast.ms < row.sdk.ms).length;
+  lines.push("", `The SDK default returned sooner than strict mode in ${faster} of ${rounds} rounds. ` +
+    `The follow-up sync took measurable time in ${pending} of those ${rounds} default trials.`);
   return lines.join("\n");
 }
 
 if (import.meta.main) {
-  const file = Bun.argv[2] ?? import.meta.dir + "/../results/limiter.json";
+  const file = Bun.argv[2] ?? import.meta.dir + "/../results/limiter-default.json";
   console.log(summary(await Bun.file(file).json()));
 }

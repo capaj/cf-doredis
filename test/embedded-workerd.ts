@@ -39,6 +39,10 @@ async function edit() {
     const client = new Bun.RedisClient("redis://127.0.0.1:" + shim.port);
     try {
       assert.equal(await client.get("visits"), "1");
+      assert.equal(await client.get("demo:quota"), "1");
+      const strict = await client.send("RATELIMIT", ["demo:quota", "60", "60000", "2", "STRICT"]);
+      assert.deepEqual(strict.slice(0, 3), [1, 60, 57]);
+      assert.equal(await client.get("demo:quota"), "3");
       assert.equal(await client.get("greeting"), "Hello from cf-doredis");
       assert.equal(await client.set("greeting", "edited via TCP"), "OK");
     } finally {

@@ -1,6 +1,7 @@
 import { DurableObject, RpcTarget } from "cloudflare:workers";
 import { executeBatch } from "./rpc.js";
 import { Store } from "./store.js";
+import { FastLimits } from "./limits.js";
 import { Executor, type ExecutorHost } from "./executor.js";
 import { Expiry, GC_BATCH } from "./expiry.js";
 import { Meter } from "./meter.js";
@@ -58,7 +59,8 @@ export class RedisDO extends DurableObject<Env> {
     const storage = ctx.storage;
     const raw = storage.sql as unknown as SqlStorage;
     const sql = this.meter?.wrap(raw) ?? raw;
-    this.store = new Store(sql, Date.now, env.DOREDIS_META_LAYOUT ?? env.RADISH_META_LAYOUT);
+    this.store = new Store(sql, Date.now, env.DOREDIS_META_LAYOUT ?? env.RADISH_META_LAYOUT,
+      new FastLimits(storage, this.meter));
     this.expiry = new Expiry(this.store, storage, this.meter);
     this.executor = create({
       sql,

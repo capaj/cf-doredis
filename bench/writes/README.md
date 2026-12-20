@@ -34,7 +34,7 @@ The HTTP measurement includes the client connection, routing and response body. 
 
 ## What to use
 
-- **Rate limits and authoritative writes.** Await the result. A successful response then includes Cloudflare's storage confirmation. Submit independent operations together with `Promise.all` on one client. Use `multi().exec()` if they must execute atomically. Batching saves round trips while preserving the number of row mutations.
+- **Rate limits and authoritative writes.** This benchmark uses confirmed SQL limits, now selected with `strict: true`. Always await the decision. [Default throttles](../limiter/README.md) can return before confirmation. Submit independent operations together with `Promise.all` on one client. Use `multi().exec()` if they must execute atomically. Batching saves round trips while preserving the number of row mutations.
 - **Replaceable cache data.** The [Worker example](../../sdk/README.md#background-cache-fills) returns the origin response and registers the cache write with `ctx.waitUntil()`. This can hide write latency from the caller. It gives no guarantee that the value will be available on the next request.
 - **Overwrites.** SET KEEPTTL preserves the original deadline. Use it only when that deadline is correct. Changing a deadline with SET EX still updates the expiration index, even when the value stays the same.
 

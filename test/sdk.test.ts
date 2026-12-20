@@ -81,7 +81,7 @@ for (const transport of ["websocket", "rest"] as const) {
     const quota = { limit: 3, windowMs: 60_000 };
     const page = { count: 3 };
     const [first, cached, second] = await Promise.all([
-      redis.rateLimit("ip", { ...quota, cost: 2 }),
+      redis.rateLimit("ip", { ...quota, cost: 2, strict: true }),
       redis.getOrSet("page", page, { ex: 60 }),
       redis.rateLimit("ip", { ...quota, cost: 2 }),
     ]);
@@ -92,7 +92,7 @@ for (const transport of ["websocket", "rest"] as const) {
     const ttl = await redis.pttl("page");
     const raw = client({ transport, automaticDeserialization: false });
     expect(await raw.pipeline().getOrSet("page", "other", { px: 500 })
-      .rateLimit("ip", quota).get("page").exec()).toEqual([
+      .rateLimit("ip", { ...quota, strict: true }).get("page").exec()).toEqual([
         JSON.stringify(page), { ...first, remaining: 0 }, JSON.stringify(page),
       ]);
     expect(await raw.getOrSet("page", () => "unused")).toBe(JSON.stringify(page));
@@ -250,6 +250,7 @@ test("validates limits and cache options before invoking code or sending a comma
     await expect(redis.getOrSet("a", "bad", { px: n })).rejects.toThrow("px");
   }
   await expect(redis.rateLimit("ip", { limit: 1, windowMs: 100, cost: 2 })).rejects.toThrow("cost");
+  await expect(redis.rateLimit("ip", { limit: 1, windowMs: 100, strict: "false" as never })).rejects.toThrow("strict");
   const load = () => { throw new Error("Unwanted loader"); };
   await expect(redis.getOrSet("a", load, { ex: 1, px: 1 })).rejects.toThrow("ex and px");
   await expect(redis.getOrSet("a", load, { leaseMs: 60_001 })).rejects.toThrow("leaseMs");

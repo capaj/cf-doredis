@@ -8,7 +8,7 @@ For **cf-doredis RPC versus Upstash REST from deployed Cloudflare Workers**, sta
 
 The [Ashburn write benchmark](writes/README.md) compares raw SQLite, storage confirmation, SET EX, automatic batching and transactions on the same object. It separately measures HTTP response latency with an awaited or background cache fill.
 
-The [rate-limit experiment](limiter/README.md) compares confirmed SQL and KV with `allowUnconfirmed` on one SQLite-backed object. It measures the decision and the remaining time to confirm storage separately, then checks eight bursts against the same fixed-window policy.
+The [rate-limit benchmark](limiter/README.md) compares default and strict SDK decisions on one SQLite-backed object, alongside direct SQL and KV controls. It measures the decision and the remaining time to confirm storage separately, then checks eight bursts against the same fixed-window policy.
 
 The [same-app benchmark](embedded/README.md) compares two deployed Workers calling one shared cf-doredis object. It isolates the effect of packaging, public REST, direct bindings and moving dependent reads into a single method.
 
@@ -22,7 +22,7 @@ Use `bun test/embedded-workerd.ts` to check the default bundle and exercise the 
 
 ## Native rate-limit and cache probe
 
-Run `bun bench/native.ts` locally. This starts an isolated copy of the [probe Worker](native-worker.ts), drives the bridge subclass of `RedisDO` over binding RPC and checks the same keys through the SDK. It verifies one target per used client, compares SDK batches and commands against object-side counters and checks for unintended socket or REST traffic. The recovery test deliberately throws `test origin failure` in a callback. Wrangler can log this expected exception. The runner asserts the subsequent successful load and exits nonzero on any failed assertion.
+Run `bun bench/native.ts` locally. This starts an isolated copy of the [probe Worker](native-worker.ts), drives the bridge subclass of `RedisDO` over binding RPC and checks the same keys through the SDK. It verifies one target per used client, compares SDK batches and commands against object-side counters and checks for unintended socket or REST traffic. It records counts for both limiter modes and verifies WATCH, rollback and key visibility. Wrangler can log the deliberately triggered `test origin failure` and `EXEC response exceeds 8 MiB` exceptions. The runner asserts recovery and exits nonzero on any failed assertion.
 
 Run `bun bench/native.ts --sessions-only` for a separate, bounded accounting check. Each of 32 Worker invocations sends 16 concurrent increments on its own SDK session with automatic batching off. The driver validates every reply against one increasing counter and checks the opening, batch and command counts. This mode avoids metrics probes, other database calls and TTLs. The [deployed run](results/rpc-sessions.json) records the UTC interval and client counts.
 

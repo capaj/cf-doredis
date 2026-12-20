@@ -84,18 +84,17 @@ const countExisting: CommandSpec["handler"] = (ctx, argv) => {
 const type: CommandSpec["handler"] = (ctx, argv) =>
   simple(ctx.store.typeOf(argv[1] as Uint8Array));
 
-const liveKeys = (ctx: Ctx): Uint8Array[] => {
-  const out: Uint8Array[] = [];
+function* liveKeys(ctx: Ctx) {
   for (const [key] of ctx.sql
     .exec<{ key: SqlValue }>(
       `SELECT key FROM ${TABLE_META} WHERE expire_at IS NULL OR expire_at > ?`,
       ctx.now,
     )
     .raw()) {
-    out.push(asBytes(key as SqlValue));
+    yield asBytes(key as SqlValue);
   }
-  return out;
-};
+  for (const row of ctx.store.liveLimits()) yield row.key;
+}
 
 const keys: CommandSpec["handler"] = (ctx, argv) => {
   const pattern = argv[1]!;
@@ -146,7 +145,15 @@ const randomkey: CommandSpec["handler"] = (ctx) => {
       ctx.now,
     )
     .toArray()[0];
-  return row === undefined ? NULL : bulk(asBytes(row.key));
+  let chosen = row && asBytes(row.key);
+  let count: number | undefined;
+  for (const counter of ctx.store.liveLimits()) {
+    count ??= row ? ctx.sql.exec<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM ${TABLE_META} WHERE expire_at IS NULL OR expire_at > ?`, ctx.now,
+    ).one().n : 0;
+    if (Math.random() * ++count < 1) chosen = counter.key;
+  }
+  return chosen === undefined ? NULL : bulk(chosen);
 };
 
 const checkDestination = (ctx: Ctx, from: Uint8Array, to: Uint8Array, type: KeyType) => {

@@ -1,5 +1,6 @@
 import type { SqlStorage } from "../schema.js";
 import type { CacheFills } from "../cache.js";
+import type { LimitCheck } from "../limits.js";
 import type { Store } from "../store.js";
 import { NOT_FLOAT, NOT_INTEGER, fail } from "../errors.js";
 import type { Command, Reply } from "../types.js";
@@ -15,6 +16,7 @@ export interface ConnState {
 
 export interface Ctx {
   readonly store: Store;
+  readonly fastLimit?: LimitCheck | undefined;
   readonly fills?: CacheFills;
   readonly floatBits?: 64 | 113;
   readonly onWrite?: (name: string, argv: Command, reply: Reply) => void;

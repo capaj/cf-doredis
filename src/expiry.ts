@@ -6,7 +6,7 @@ export const MAX_DEADLINE_MS = 8_640_000_000_000_000n;
 
 interface AlarmStorage {
   getAlarm(): Promise<number | null>;
-  setAlarm(time: number): Promise<void>;
+  setAlarm(time: number, options?: { allowUnconfirmed: boolean }): Promise<void>;
 }
 
 export class Expiry {
@@ -25,10 +25,15 @@ export class Expiry {
   }
 
   flush() {
+    const unconfirmed = this.store.unconfirmedExpiry;
     const next = this.store.takeExpiry();
     const recovery = this.#recovery;
     this.#recovery = null;
-    return this.#arm(next === null ? recovery : Math.min(next, recovery ?? next));
+    const pending = this.store.limits?.drain();
+    const at = next === null ? recovery : Math.min(next, recovery ?? next);
+    const alarm = this.#arm(at, unconfirmed && recovery === null);
+    if (pending) return Promise.all([pending, alarm]).then(() => {});
+    return alarm;
   }
 
   fired() {
@@ -38,13 +43,13 @@ export class Expiry {
     return this.#arm(this.store.nextExpiry());
   }
 
-  #arm(at: number | null) {
+  #arm(at: number | null, allowUnconfirmed = false) {
     if (at === null) return;
     const time = Math.ceil(at / GC_RESOLUTION_MS) * GC_RESOLUTION_MS;
     if (this.#scheduled !== null && this.#scheduled <= time) return;
     this.#scheduled = time;
     if (this.meter) this.meter.setAlarms++;
-    return this.storage.setAlarm(time).catch((cause) => {
+    return this.storage.setAlarm(time, { allowUnconfirmed }).catch((cause) => {
       this.#scheduled = null;
       this.#recovery = this.store.nextExpiry();
       throw cause;

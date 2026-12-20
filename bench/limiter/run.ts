@@ -43,8 +43,8 @@ for (let i = 1; i <= rounds; i++) {
   for (const trial of trials) {
     const { ms, syncMs, used, reset } = data[trial];
     assert(Number.isFinite(ms) && ms >= 0 && Number.isFinite(syncMs) && syncMs >= 0);
-    assert.equal(reset, warmup.data[trial].reset);
-    assert.equal(used, trial.endsWith("Denied") ? 1 : i + 1);
+    if (trial !== "fresh") assert.equal(reset, warmup.data[trial].reset);
+    assert.equal(used, trial.endsWith("Denied") || trial === "fresh" ? 1 : i + 1);
   }
   if (i === 1) console.table(data);
   observations.push(data);

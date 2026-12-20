@@ -243,9 +243,15 @@ const keyspaceSection = (ctx: Ctx): readonly string[] => {
       ctx.now,
     )
     .one();
-  const avgTtl = expiring.mean === null ? 0 : Math.max(0, Math.round(expiring.mean - ctx.now));
+  let n = expiring.n;
+  let total = ((expiring.mean ?? 0) - ctx.now) * n;
+  for (const row of ctx.store.liveLimits()) {
+    n++;
+    total += row.expire_at - ctx.now;
+  }
+  const avgTtl = n ? Math.max(0, Math.round(total / n)) : 0;
 
-  return [`db0:keys=${keys},expires=${expiring.n},avg_ttl=${avgTtl}`];
+  return [`db0:keys=${keys},expires=${n},avg_ttl=${avgTtl}`];
 };
 
 const infoSections = (ctx: Ctx): ReadonlyMap<string, readonly string[]> =>

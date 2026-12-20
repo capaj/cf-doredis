@@ -1094,7 +1094,7 @@ export class SessionExecutor extends Executor {
     );
   }
 
-  #touchWatchers(name: string, argv: Command): void {
+  protected override hasWatchers(): boolean {
     if (this.#watchersExist === null) {
       this.#watchersExist =
         this.#host.sql
@@ -1103,7 +1103,11 @@ export class SessionExecutor extends Executor {
           )
           .one().present === 1;
     }
-    if (!this.#watchersExist) return;
+    return this.#watchersExist;
+  }
+
+  #touchWatchers(name: string, argv: Command): void {
+    if (!this.hasWatchers()) return;
 
     if (FLUSH_COMMANDS.has(name)) {
       this.#host.sql.exec(

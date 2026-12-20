@@ -6,7 +6,7 @@
 
 Suppose your Worker needs to limit each user to 60 requests a minute and cache an expensive API response for five minutes. A counter in memory only sees requests that reach the same Worker instance. Redis gives you shared state, but you have to provision a separate service, and each lookup can cross an ocean.
 
-With cf-doredis, you deploy the database alongside your Worker and call it through a private binding. One Durable Object coordinates requests for each named database. `rateLimit()` checks and updates a counter atomically. `getOrSet()` lets concurrent cache misses share one load. Cache hits and denied requests write zero SQLite rows.
+With cf-doredis, you deploy the database alongside your Worker and call it through a private binding. One Durable Object coordinates requests for each named database. `rateLimit()` checks and updates a counter atomically, with [optional durability confirmation](#native-rate-limiting-and-caching). `getOrSet()` lets concurrent cache misses share one load. Cache hits and denied requests write zero SQLite rows.
 
 The embedded client also supports strings, hashes, lists, sets, sorted sets, TTLs, transactions and automatic batching. You can use it without a Redis server, database URL or credentials. Each database runs in [one location](#where-does-the-database-run), so [latency depends on placement](#benchmarks).
 
@@ -130,7 +130,17 @@ async function catalog(env: Env, userId: string, loadCatalog: () => Promise<stri
 
 The quota check and conditional catalog lookup use one [billable RPC session](https://developers.cloudflare.com/durable-objects/platform/pricing/#compute-billing). Each user has a fixed window starting with their first accepted call. The public catalog is shared. Include the tenant, user and relevant query parameters in cache keys for personalized responses. The [TypeScript SDK](sdk/README.md#native-rate-limits-and-cache-fills) also exposes both methods over WebSockets and REST. See [measured write counts](TECHNICAL.md#native-rate-limits-and-cache-fills).
 
-Await rate-limit decisions and writes you depend on. If a cache miss can safely happen again, [fill the cache in the background](sdk/README.md#background-cache-fills) with the calling Worker's `ctx.waitUntil()`.
+**Upgrading from 0.3.0?** `rateLimit()` now defaults to fast mode for ordinary API throttling. Always await the decision. The object can send it before storage confirms the increment. If a pending write is lost, the same allowance can be granted again.
+
+For paid quotas or hard limits, set **`strict: true` on every call** for that key. Both modes use the same counter and reset time.
+
+```ts
+const quota = await db.rateLimit("exports:" + userId, {
+  limit: 10, windowMs: 60_000, strict: true,
+})
+```
+
+Regular Redis writes, transactions and `getOrSet()` fills still wait for storage confirmation. Losing a cache invalidation could bring back stale data. If a cache miss can safely happen again, [fill the cache in the background](sdk/README.md#background-cache-fills) with the calling Worker's `ctx.waitUntil()`.
 
 ## Add it to a Worker
 
@@ -182,17 +192,22 @@ A string can hold **8 MB (8,000,000 bytes)**. A new string without expiry costs 
 
 ### Cache hits and rate limits
 
-In the [native operations test](bench/native.ts), 16 concurrent misses for one key ran the loader once. The next 16 requests hit the cache. The current build on local workerd reproduced these [earlier Cloudflare measurements](bench/results/native.json). Counts are totals for each row and exclude later expiry cleanup.
+In a [deployed benchmark](bench/limiter/README.md) with **both the calling Worker and the Durable Object in Ashburn, Virginia (IAD)**, the default SDK admitted requests in **6 ms median, 9 ms p95**. With `strict: true` the same operation took **22 ms median, 25 ms p95**. These are warm, single-caller timings over 64 rounds per mode. Fast mode sends the decision earlier. The storage write still has to finish.
 
-| Operation | SQLite rows read | SQLite rows written | Alarm schedules |
+The [local workerd probe](bench/native.ts) also counted storage operations. Sixteen concurrent cache misses ran the loader once. The next 16 requests hit the cache. Counts are totals for each row and exclude later expiry cleanup.
+
+| Operation | SQL rows read / written | DO KV reads / writes | Alarm schedules |
 | --- | ---: | ---: | ---: |
-| 16 concurrent cache misses, one shared fill | 34 | 2 | 0 |
-| 16 cache hits | 16 | 0 | 0 |
-| Start a rate-limit window | 4 | 2 | 1 |
-| Allow another request in that window | 2 | 1 | 0 |
-| Deny a request | 1 | 0 | 0 |
+| Start the first fast window | 2 / 0 | 0 / 2 | 1 |
+| Admit in that window | 0 / 0 | 1 / 1 | 0 |
+| Deny in that window | 0 / 0 | 1 / 0 | 0 |
+| Start a strict window on another key | 3 / 2 | 1 / 0 | 0 |
+| Admit in that strict window | 2 / 1 | 0 / 0 | 0 |
+| Deny in that strict window | 1 / 0 | 0 / 0 | 0 |
+| 16 concurrent cache misses, one shared fill | 34 / 2 | 17 / 0 | 0 |
+| 16 cache hits | 16 / 0 | 0 / 0 | 0 |
 
-The rate-limit window already had the earliest expiry when the cache filled. An earlier deadline can require an additional alarm schedule. Run `bun bench/native.ts` to check the counters locally.
+The SQL columns come from SQLite cursors. The KV columns count keys accessed through the same object's KV API, which [also incurs SQLite charges](https://developers.cloudflare.com/durable-objects/platform/pricing/#sqlite-storage-backend). The first window had the earliest deadline. An earlier expiry can require another alarm schedule. Run `bun bench/native.ts` to reproduce.
 
 ### Latency from deployed Workers
 

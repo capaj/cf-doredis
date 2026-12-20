@@ -413,21 +413,33 @@ const positiveInt = (arg: Uint8Array, max = Number.MAX_SAFE_INTEGER): number => 
   return n;
 };
 
+export function strictLimit(argv: Command): boolean {
+  const last = argv[argv.length - 1]!;
+  return argv.length >= 5 && last.length === 6 && upper(last) === "STRICT";
+}
+
 const rateLimit: CommandSpec["handler"] = (ctx, argv) => {
-  if (argv.length > 5) return wrongArity("ratelimit");
+  if (argv.length > 6) return wrongArity("ratelimit");
+  const strict = strictLimit(argv);
+  if (argv.length === 6 && !strict) return SYNTAX;
   const key = argv[1]!;
   const limit = positiveInt(argv[2]!);
   const windowMs = positiveInt(argv[3]!, Number(MAX_DEADLINE_MS) - ctx.now);
-  const cost = argv[4] ? positiveInt(argv[4], limit) : 1;
-  const row = ctx.store.liveString(key);
+  const cost = argv.length === 6 || (argv.length === 5 && !strict) ? positiveInt(argv[4]!, limit) : 1;
+  const row = ctx.fastLimit === undefined ? ctx.store.liveString(key) : undefined;
   if (row && row.type !== "string") return WRONGTYPE;
   if (row && row.expire_at === null) return error("ERR rate limit counter requires a TTL");
-  const used = row ? Number(argI64(asBytes(row.val))) : 0;
+  const used = ctx.fastLimit?.counter?.used ?? row?.used ?? (row ? Number(argI64(asBytes(row.val))) : 0);
   if (!Number.isSafeInteger(used) || used < 0) return error("ERR invalid rate limit counter");
-  const reset = row?.expire_at ?? (ctx.now + windowMs);
+  const reset = ctx.fastLimit?.counter?.expire_at ?? row?.expire_at ?? (ctx.now + windowMs);
   const remaining = Math.max(0, limit - used);
   const allowed = cost <= remaining;
-  if (allowed) {
+  if (allowed && ctx.fastLimit) {
+    ctx.store.putLimit(key, used + cost, reset, ctx.fastLimit.mode);
+  } else if (row?.used !== undefined) {
+    if (allowed) ctx.store.putLimit(key, used + cost, reset, "confirm");
+    else ctx.store.limits!.confirmOnFlush();
+  } else if (allowed) {
     const value = ascii(String(used + cost));
     if (row) editInPlace(ctx, key, value);
     else becomeString(ctx, key, value, "discard", reset);

@@ -2,6 +2,8 @@ import { commandBytes, MAX_BULK_BYTES, MAX_QUEUED_BYTES, MAX_QUEUED_COMMANDS, MA
 import { CacheFills } from "./cache.js";
 import { dispatch, internalErrorFor, keysOf, registry, satisfiesArity } from "./commands/index.js";
 import type { ConnState } from "./commands/spec.js";
+import { strictLimit } from "./commands/string.js";
+import type { LimitCheck } from "./limits.js";
 import { STRING_TOO_LONG } from "./errors.js";
 import { sizeOf } from "./reply.js";
 import type { SqlStorage } from "./schema.js";
@@ -24,6 +26,7 @@ const CONNECTION_ONLY = new Set([
 export class Executor {
   readonly fills = new CacheFills();
   protected onMutation?: (name: string, argv: Command) => void;
+  protected hasWatchers() { return false; }
 
   constructor(private readonly host: ExecutorHost, private readonly commands = registry) {}
 
@@ -71,9 +74,9 @@ export class Executor {
 
   protected execute(conn: ConnState, name: string, argv: Command, now: number, insideTransaction: boolean): Reply {
     const {store, sql} = this.host;
-    const run = () => {
+    const run = (fastLimit?: LimitCheck) => {
       const reply = dispatch({
-        store, sql, now, conn, fills: this.fills, commands: this.commands,
+        store, sql, now, conn, fastLimit, fills: this.fills, commands: this.commands,
         onWrite: (name, args, reply) => this.#onWrite(name, args, reply),
       }, argv);
       if (this.commands.get(name)?.write) this.#onWrite(name, argv, reply);
@@ -82,7 +85,14 @@ export class Executor {
     if (insideTransaction) return run();
     try {
       const readOnly = !store.tiered && (name === "get" || name === "mget" || name === "ping");
-      return readOnly ? run() : this.atomically(run);
+      if (readOnly) return run();
+      // transactionSync itself closes the output gate. A single KV put is already atomic.
+      if (name === "ratelimit" && argv.length >= 4 && argv.length <= 5 && !strictLimit(argv) &&
+          !this.fills.has(argv[1]!) && !this.hasWatchers()) {
+        const check = store.prepareLimit(argv[1]!);
+        if (check) return check.mode === "replaceExpiredSql" ? this.atomically(() => run(check)) : run(check);
+      }
+      return this.atomically(run);
     } catch (cause) {
       store.rollback();
       return internalErrorFor(cause);

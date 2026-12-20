@@ -18,6 +18,10 @@ export class CacheFills {
 
   get size() { return this.#leases.size }
 
+  has(key: Uint8Array) {
+    return this.size > 0 && key.length <= MAX_KEY_LENGTH && this.#leases.has(byteKey(key));
+  }
+
   claim(key: Uint8Array, now: number, ms: number): Reply {
     if (key.length > MAX_KEY_LENGTH) return error("ERR cache fill key exceeds 4096 bytes");
     const id = byteKey(key);
