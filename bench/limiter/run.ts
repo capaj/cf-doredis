@@ -3,11 +3,12 @@ import {
   bursts, cacheTrials, concurrency, quota, rounds, trials,
   type Burst, type CacheRow, type Row, type StringRow, type Increments,
 } from "./cases";
-import { cacheSummary, stringSummary } from "./summary";
+import { cacheSummary, packingSummary, stringSummary } from "./summary";
+import { layouts, type measurePacking } from "./packing";
 
 const [action, slot, flag] = Bun.argv.slice(2);
-if (!["locate", "run", "cache", "strings"].includes(action!) || !slot?.match(/^\d$/) || flag !== "--bounded") {
-  throw new Error("Usage: bun bench/limiter/run.ts <locate|run|cache|strings> <slot 0..9> --bounded");
+if (!["locate", "run", "cache", "strings", "packing"].includes(action!) || !slot?.match(/^\d$/) || flag !== "--bounded") {
+  throw new Error("Usage: bun bench/limiter/run.ts <locate|run|cache|strings|packing> <slot 0..9> --bounded");
 }
 const dir = ".bench/limiter/";
 const origin = (await Bun.file(dir + "origin").text()).trim();
@@ -36,6 +37,17 @@ function record(path: string, header: object, observations: unknown[]) {
     observations.map(row => JSON.stringify(row)).join(",\n") + "\n]}\n");
 }
 
+if (action === "packing") {
+  const started = new Date();
+  const results = [];
+  for (const index of layouts.keys()) {
+    const {placement, data} = await call<Awaited<ReturnType<typeof measurePacking>>>("packing", index);
+    results.push({placement, ...data});
+  }
+  console.log(packingSummary({results}));
+  await Bun.write(dir + "packing.json", JSON.stringify({started, finished: new Date(), results}, null, 2) + "\n");
+  process.exit(0);
+}
 const before = await locate();
 console.log(before);
 if (action === "locate") process.exit(0);

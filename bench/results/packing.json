@@ -1,0 +1,138 @@
+{
+  "started": "2026-12-20T15:30:30.801Z",
+  "finished": "2026-12-20T15:30:37.781Z",
+  "results": [
+    {
+      "placement": "remote-IAD",
+      "layout": "fast",
+      "object": {
+        "trace": "ATL",
+        "cf": "ATL"
+      },
+      "keys": 1024,
+      "empty": {
+        "boot": "089c7b7b-897e-46a0-9d30-e7a53aef3cbc",
+        "rowsWritten": 16,
+        "kvReads": 0,
+        "kvWrites": 0,
+        "setAlarms": 0,
+        "bytes": 45056
+      },
+      "insert": {
+        "boot": "089c7b7b-897e-46a0-9d30-e7a53aef3cbc",
+        "rowsWritten": 16,
+        "kvReads": 2652,
+        "kvWrites": 1024,
+        "setAlarms": 0,
+        "bytes": 1585152
+      },
+      "overwrite": {
+        "boot": "089c7b7b-897e-46a0-9d30-e7a53aef3cbc",
+        "rowsWritten": 16,
+        "kvReads": 3676,
+        "kvWrites": 2048,
+        "setAlarms": 0,
+        "bytes": 1585152
+      },
+      "get": {
+        "boot": "089c7b7b-897e-46a0-9d30-e7a53aef3cbc",
+        "rowsWritten": 16,
+        "kvReads": 4700,
+        "kvWrites": 2048,
+        "setAlarms": 0,
+        "bytes": 1585152
+      },
+      "cold": {
+        "startup": 1,
+        "kvReads": 3286
+      }
+    },
+    {
+      "placement": "remote-IAD",
+      "layout": "strict",
+      "object": {
+        "trace": "IAD",
+        "cf": "IAD"
+      },
+      "keys": 1024,
+      "empty": {
+        "boot": "e717eaa6-9d68-479f-9423-be2d68015ae8",
+        "rowsWritten": 16,
+        "kvReads": 0,
+        "kvWrites": 0,
+        "setAlarms": 0,
+        "bytes": 45056
+      },
+      "insert": {
+        "boot": "e717eaa6-9d68-479f-9423-be2d68015ae8",
+        "rowsWritten": 1040,
+        "kvReads": 0,
+        "kvWrites": 0,
+        "setAlarms": 0,
+        "bytes": 1642496
+      },
+      "overwrite": {
+        "boot": "e717eaa6-9d68-479f-9423-be2d68015ae8",
+        "rowsWritten": 2064,
+        "kvReads": 0,
+        "kvWrites": 0,
+        "setAlarms": 0,
+        "bytes": 1642496
+      },
+      "get": {
+        "boot": "e717eaa6-9d68-479f-9423-be2d68015ae8",
+        "rowsWritten": 2064,
+        "kvReads": 0,
+        "kvWrites": 0,
+        "setAlarms": 0,
+        "bytes": 1642496
+      },
+      "cold": null
+    },
+    {
+      "placement": "remote-IAD",
+      "layout": "cache",
+      "object": {
+        "trace": "MIA",
+        "cf": "MIA"
+      },
+      "keys": 1024,
+      "empty": {
+        "boot": "e5ade48d-1bc8-413a-8b8e-502f6020195b",
+        "rowsWritten": 16,
+        "kvReads": 0,
+        "kvWrites": 0,
+        "setAlarms": 0,
+        "bytes": 45056
+      },
+      "insert": {
+        "boot": "e5ade48d-1bc8-413a-8b8e-502f6020195b",
+        "rowsWritten": 16,
+        "kvReads": 2652,
+        "kvWrites": 2048,
+        "setAlarms": 1,
+        "bytes": 1679360
+      },
+      "overwrite": {
+        "boot": "e5ade48d-1bc8-413a-8b8e-502f6020195b",
+        "rowsWritten": 16,
+        "kvReads": 3676,
+        "kvWrites": 3072,
+        "setAlarms": 1,
+        "bytes": 1679360
+      },
+      "get": {
+        "boot": "e5ade48d-1bc8-413a-8b8e-502f6020195b",
+        "rowsWritten": 16,
+        "kvReads": 4700,
+        "kvWrites": 3072,
+        "setAlarms": 1,
+        "bytes": 1679360
+      },
+      "cold": {
+        "startup": 2,
+        "kvReads": 3286
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { checkWindow, type Counter } from "../bench/limiter/kv";
-import { cacheSummary, stringSummary, summary } from "../bench/limiter/summary";
+import { cacheSummary, packingSummary, stringSummary, summary } from "../bench/limiter/summary";
 
 function fixture() {
   const values = new Map<string, Counter>();
@@ -59,7 +59,7 @@ test("the published limiter table validates the raw samples, placement and burst
 });
 
 test("the published getOrSet table checks placement, loader calls and stable hit deadlines", async () => {
-  const run = await Bun.file(import.meta.dir + "/../bench/results/cache-default.json").json();
+  const run = await Bun.file(import.meta.dir + "/../bench/results/cache-packed.json").json();
   const doc = await Bun.file(import.meta.dir + "/../bench/limiter/cache.md").text();
   expect(doc).toContain(cacheSummary(run));
   run.observations[0].hit.calls = 1;
@@ -78,7 +78,31 @@ test("the published SET and INCR results verify changing TTLs, exact increments 
   run.checks[0].replies[1] = 2;
   run.observations[1].ttl.reset = run.observations[0].ttl.reset;
   expect(() => stringSummary(run)).toThrow();
-  const {storage, fast} = await Bun.file(import.meta.dir + "/../bench/results/strings-storage-local.json").json();
+});
+
+test("the deployed packing samples preserve write counts and reduce both 1 KiB footprints", async () => {
+  const before = await Bun.file(import.meta.dir + "/../bench/results/packing-before.json").json();
+  const after = await Bun.file(import.meta.dir + "/../bench/results/packing.json").json();
+  const doc = await Bun.file(import.meta.dir + "/../bench/limiter/strings.md").text();
+  for (const data of [before, after]) expect(doc).toContain(packingSummary(data));
+  for (const i of [0, 2]) {
+    const growth = (run: typeof before) => run.results[i].insert.bytes - run.results[i].empty.bytes;
+    expect(growth(after)).toBeLessThan(0.35 * growth(before));
+  }
+  const rows = await Bun.file(import.meta.dir + "/../bench/results/packing-rows.json").json();
+  const fast = after.results[0];
+  const [atl] = rows.durableObjectsPeriodicGroups;
+  expect(atl.dimensions.coloCode).toBe(fast.object.cf);
+  expect(Date.parse(rows.from)).toBeLessThanOrEqual(Date.parse(after.started));
+  expect(Date.parse(rows.to)).toBeGreaterThan(Date.parse(after.finished));
+  expect(atl.sum.rowsWritten - fast.empty.rowsWritten).toBe(2 * fast.keys);
+  after.results[0].get.kvWrites++;
+  expect(() => packingSummary(after)).toThrow();
+});
+
+test("the local storage table includes both SQL and fast KV measurements", async () => {
+  const doc = await Bun.file(import.meta.dir + "/../bench/limiter/strings.md").text();
+  const {storage, fast} = await Bun.file(import.meta.dir + "/../bench/results/packing-local.json").json();
   expect(fast).toHaveLength(6);
   for (const [i, sample] of fast.entries()) {
     const sql = storage[i];

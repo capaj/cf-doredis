@@ -66,6 +66,8 @@ try {
     });
     const fill = await fetch(new URL("/cache", checks.url));
     assert.deepEqual(await fill.json(), {value: "kept", confirmed: "kept", calls: 1, ttl: -1});
+    const packed = await fetch(new URL("/packed", checks.url), {method: "POST"});
+    assert.deepEqual(await packed.json(), {values: 128, scanned: 128, dbsize: 128});
   } finally {
     await checks.stop();
   }
@@ -73,6 +75,8 @@ try {
   try {
     const hit = await fetch(new URL("/cache", restarted.url));
     assert.deepEqual(await hit.json(), {value: "kept", confirmed: "kept", calls: 0, ttl: -1});
+    const packed = await fetch(new URL("/packed", restarted.url));
+    assert.deepEqual(await packed.json(), {values: 128, scanned: 128, dbsize: 128});
   } finally {
     await restarted.stop();
   }

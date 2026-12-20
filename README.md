@@ -190,7 +190,9 @@ Restrict this prototype to trusted clients and disposable data. Token changes af
 
 ## Choosing a storage layout
 
-Fast writes use the KV API of the same SQLite-backed object. Cloudflare controls that table's layout. In a [local workerd test](bench/limiter/strings.md#local-storage-footprint), 1 KiB values occupied **4.55×** their payload size in KV and **1.52×** with strict SQL writes. If you have many 1 KiB values and little space, use `strict: true` starting with the first insert. A strict write to an existing KV entry keeps it in KV.
+Fast writes use the KV API of the same SQLite-backed object. New strings of 928–1,088 bytes with keys up to 64 bytes can share a KV record. In a [deployed Cloudflare test](bench/limiter/strings.md#deployed-1-kib-storage), 1 MiB of 1 KiB values used **1.47 MiB** in fast mode, down from 4.56 MiB. Expiring cache entries used **1.56 MiB**, down from 4.68 MiB. No configuration is needed.
+
+Reads can take extra KV lookups after a restart. Existing individual KV keys keep their format on overwrite. New code can read both formats. Once you write packed data, older versions cannot see those keys. Use `strict: true` whenever you need confirmation before the reply.
 
 New databases use `DOREDIS_META_LAYOUT=integer` by default for the SQL table. In a [deployed comparison](TECHNICAL.md#page-growth-and-schema-tradeoff), 1 KiB strings used about 67% less SQLite space than with the blob layout. For SQL workloads dominated by 64–256 B values, set `DOREDIS_META_LAYOUT=blob` in Wrangler's `vars` before the first request to keep the smaller footprint at those sizes.
 
@@ -216,7 +218,7 @@ After fast replies, a separate verification RPC waited another 12 ms median insi
 
 In a [deployed benchmark](bench/limiter/README.md) with **both the calling Worker and the Durable Object in Ashburn, Virginia (IAD)**, the default SDK admitted requests in **6 ms median, 9 ms p95**. With `strict: true` the same operation took **22 ms median, 25 ms p95**. These are warm, single-caller timings over 64 rounds per mode. Fast mode sends the decision earlier. The storage write still has to finish.
 
-In a [separate Ashburn run](bench/limiter/cache.md) with the same placement, a 1 KiB `getOrSet()` miss took **6 ms median with a ready value** and **8 ms with an async loader**. Strict mode took 13 ms and 15 ms respectively. Cache hits took 5 ms in both modes. The loader returned a fixed payload so these times exclude origin latency.
+In a [separate Ashburn run with packed storage](bench/limiter/cache.md), a 1 KiB `getOrSet()` miss took **9 ms median with a ready value** and **12 ms with an async loader**. Strict mode took 22 ms and 26 ms respectively. Cache hits took 8 ms in both modes. The loader returned a fixed payload so these times exclude origin latency.
 
 The [local workerd probe](bench/native.ts) also counted storage operations. Sixteen concurrent cache misses ran the loader once. The next 16 requests hit the cache. Counts are totals for each row and exclude later expiry cleanup.
 

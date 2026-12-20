@@ -3,6 +3,7 @@ import { getOrSetCall, loadCache, rateLimitArgs } from "../sdk/native";
 import { Executor } from "../src/executor";
 import { Expiry, GC_BATCH } from "../src/expiry";
 import { FastStrings } from "../src/fast-strings";
+import { keyHash } from "../src/meta";
 import { Meter } from "../src/meter";
 import { Store } from "../src/store";
 import { array, bulk, decodeUtf8, encodeUtf8, integer, type Reply } from "../src/types";
@@ -22,9 +23,10 @@ class Storage {
     get: <T>(key: string) => this.values.get(key) as T | undefined,
     put: (key, value) => { this.values.set(key, value) },
     delete: key => this.values.delete(key),
-    list: <T>({ prefix = "", startAfter = "", limit }: SyncKvListOptions = {}) =>
-      [...this.values.keys()].filter(k => k.startsWith(prefix) && k > startAfter).sort()
-        .slice(0, limit).map(k => [k, this.values.get(k)] as [string, T]),
+    list: <T>({ prefix = "", start = "", startAfter = "", reverse, limit }: SyncKvListOptions = {}) => {
+      const keys = [...this.values.keys()].filter(k => k.startsWith(prefix) && k >= start && k > startAfter).sort();
+      return (reverse ? keys.reverse() : keys).slice(0, limit).map(k => [k, this.values.get(k)] as [string, T]);
+    },
   };
 
   async put(values: Record<string, unknown>, options: {allowUnconfirmed: true}) {
@@ -461,4 +463,149 @@ test("transactions, invalid flags, sliced byte views and rejected writes preserv
   expect(storage.values.size).toBe(1);
   storage.reject = true;
   await expect(run(5, "GETORSET", "fail", "v")).rejects.toThrow("storage backpressure");
+});
+
+const kib = (label: string) => label.padEnd(1024, ".");
+const neighbours = Array.from({length: 512}, (_, i) => "item:" + i)
+  .filter(key => (keyHash(encodeUtf8(key)) & 15) === 0).slice(0, 9);
+
+test("decimal and binary kilobytes share records only within the configured bounds", async () => {
+  const {storage, meter, run} = await start();
+  for (const [i, length] of [928, 1000, 1024, 1088, 927, 1089].entries()) {
+    await run(1, "SET", neighbours[i]!, "v".repeat(length));
+  }
+  expect(storage.values.size).toBe(3);
+  expect(meter.kvWrites).toBe(6);
+  const key = neighbours[1]!;
+  await run(2, "SET", key, "x".repeat(1000), "NX");
+  await run(3, "SET", key, "v".repeat(1000));
+  expect(meter.kvWrites).toBe(6);
+  expect(await run(4, "SET", key, kib("new"), "XX", "GET")).toEqual(bulk("v".repeat(1000)));
+  expect(meter.kvWrites).toBe(7);
+  expect(storage.values.size).toBe(3);
+});
+
+test("four 1 KiB strings share a KV record and survive holes, growth and a cold start", async () => {
+  const {storage, meter, run} = await start();
+  for (const key of neighbours) await run(1, "SET", key, kib(key));
+  expect(storage.values.size).toBe(3);
+  expect(storage.fastPuts).toBe(9);
+  expect(storage.transactions).toBe(0);
+  expect(meter.kvWrites).toBe(9);
+  const a = neighbours[0]!, b = neighbours[1]!, last = neighbours[8]!;
+  expect(await run(2, "DEL", a)).toEqual(integer(1));
+  const cold = await start(storage);
+  expect(await cold.run(3, "SET", last, kib("new"), "XX", "GET")).toEqual(bulk(kib(last)));
+  await cold.run(4, "SET", a, kib("back"));
+  expect(cold.meter.kvWrites).toBe(2);
+  expect(storage.values.size).toBe(3);
+  await cold.run(5, "SET", b, "x".repeat(4096));
+  expect(cold.meter.kvWrites).toBe(4);
+  expect(storage.values.size).toBe(4);
+  const fresh = await start(storage);
+  for (const key of neighbours) {
+    const value = key === last ? kib("new") : key === a ? kib("back") : key === b ? "x".repeat(4096) : kib(key);
+    expect(await fresh.run(6, "GET", key)).toEqual(bulk(value));
+  }
+  expect(await fresh.run(7, "DBSIZE")).toEqual(integer(9));
+  expect(fresh.meter.kvWrites).toBe(0);
+  expect(storage.alarmModes).toEqual([]);
+});
+
+test("packed cache fills expire individually, including stale markers, renewals and strict writes", async () => {
+  const {run, storage, meter} = await start();
+  const a = neighbours[0]!, b = neighbours[1]!, c = neighbours[2]!, d = neighbours[3]!;
+  for (const key of [a, b, c]) {
+    expect(await run(1, "GETORSET", key, kib(key), "PX", "20")).toEqual(array([integer(1), bulk(kib(key))]));
+  }
+  await run(2, "SET", d, kib(d));
+  expect(meter.kvWrites).toBe(7);
+  expect(storage.values.size).toBe(4);
+  expect(await run(3, "SET", b, kib("renewed"), "PX", "2000", "GET", "STRICT")).toEqual(bulk(kib(b)));
+  expect(storage.transactions).toBe(1);
+  expect(await run(21, "GET", a)).toEqual({kind: "null"});
+  expect(await run(21, "GETORSET", c, kib("refilled"))).toEqual(array([integer(1), bulk(kib("refilled"))]));
+  const cold = await start(storage);
+  expect(await cold.fire(1000)).toBe(2);
+  expect(await cold.run(1001, "GET", c)).toEqual(bulk(kib("refilled")));
+  expect(await cold.run(1001, "GET", b)).toEqual(bulk(kib("renewed")));
+  expect(await cold.run(1001, "GET", a)).toEqual({kind: "null"});
+  expect(await cold.fire(3000)).toBe(1);
+  expect(storage.alarm).toBeNull();
+  expect(storage.values.size).toBe(1);
+  expect(await cold.run(3001, "DBSIZE")).toEqual(integer(2));
+  expect(await cold.run(3001, "DEL", c, d)).toEqual(integer(2));
+  expect(storage.values.size).toBe(0);
+});
+
+test("mixed SCAN resumes inside a group after deleting its previous member, even across a restart", async () => {
+  const {run, store, storage} = await start();
+  const keys = Array.from({length: 96}, (_, i) => "scan:" + i);
+  for (const key of keys) await run(1, "SET", key, kib(key));
+  await run(1, "SET", "plain", "small");
+  await run(1, "SET", "sql", "value", "STRICT");
+  const seen: string[] = [];
+  let cursor = 0;
+  let db = store;
+  do {
+    const page = db.scan(cursor, 1)!;
+    cursor = page.cursor;
+    seen.push(...page.keys.map(decodeUtf8));
+    if (seen.length === 3) {
+      expect(await run(2, "DEL", seen[2]!)).toEqual(integer(1));
+      db = (await start(storage)).store;
+    }
+    expect(seen.length).toBeLessThanOrEqual(98);
+  } while (cursor);
+  expect(seen.sort()).toEqual([...keys, "plain", "sql"].sort());
+  db.flush();
+  expect(storage.values.size).toBe(0);
+  expect(db.dbsize()).toBe(0);
+});
+
+test("legacy individual entries, binary keys and full hash collisions stay distinct", async () => {
+  const storage = new Storage();
+  const old = "cf-doredis:limit:v1:k:" + btoa("legacy");
+  storage.values.set(old, {value: encodeUtf8(kib("old")), reset: null});
+  const {run, executor, expiry, meter} = await start(storage);
+  const a = "user:162383", b = "user:379598";
+  expect(keyHash(encodeUtf8(a))).toBe(keyHash(encodeUtf8(b)));
+  for (const key of [a, b, "legacy", "l".repeat(65)]) await run(1, "SET", key, kib(key));
+  expect(storage.values.has(old)).toBe(true);
+  expect(storage.values.size).toBe(3);
+  const raw = Uint8Array.of(0, 255, 195, 40);
+  const bytes = Uint8Array.from({length: 1024}, (_, i) => i % 256);
+  executor.request([[encodeUtf8("SET"), raw, bytes]], 2, false);
+  await expiry.flush();
+  expect(meter.kvWrites).toBe(5);
+  const cold = await start(storage);
+  expect(cold.executor.request([[encodeUtf8("GET"), raw]], 3, false)).toEqual(array([bulk(bytes)]));
+  for (const key of [a, b, "legacy", "l".repeat(65)]) expect(await cold.run(3, "GET", key)).toEqual(bulk(kib(key)));
+  expect(await cold.run(4, "SET", a, "1")).toEqual({kind:"simple", value:"OK"});
+  expect(await cold.run(5, "INCR", a)).toEqual(integer(2));
+  expect(await cold.run(6, "APPEND", a, "!")).toEqual(integer(2));
+  expect(await cold.run(7, "GET", a)).toEqual(bulk("2!"));
+  expect(await cold.run(7, "GET", b)).toEqual(bulk(kib(b)));
+});
+
+test("packed mutations roll back together with SQL and a failed put cannot poison the next edit", async () => {
+  const {storage, run, store, executor} = await start();
+  for (const key of neighbours) await run(1, "SET", key, kib(key));
+  const a = neighbours[0]!, b = neighbours[1]!;
+  expect(() => storage.atomic(() => {
+    store.drop(encodeUtf8(a));
+    store.putString(encodeUtf8(b), encodeUtf8("sql"), null, "string");
+    store.flush();
+    throw new Error("cancel");
+  })).toThrow("cancel");
+  store.rollback();
+  expect(await run(2, "DBSIZE")).toEqual(integer(9));
+  storage.reject = true;
+  await expect(run(3, "SET", a, kib("rejected"))).rejects.toThrow("storage backpressure");
+  storage.reject = false;
+  await run(4, "SET", b, kib("after"));
+  const multi = [["GET", a], ["GET", b], ["DEL", a], ["SET", b, "sql"], ["GET", b]];
+  expect(executor.request(multi.map(args => args.map(encodeUtf8)), 5, true)).toEqual(
+    array([bulk(kib(a)), bulk(kib("after")), integer(1), {kind:"simple", value:"OK"}, bulk("sql")]));
+  expect(await run(6, "DBSIZE")).toEqual(integer(8));
 });

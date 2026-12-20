@@ -102,7 +102,7 @@ The [two-region test](duel/README.md) runs the application and cf-doredis in one
 
 Run `bun bench/storage.ts` to test both layouts on local workerd. Results go to `.bench/storage-{blob,integer}.json`. The [driver](storage.ts) uses the SDK against the authenticated Worker. It measures the change in `sql.databaseSize` after inserts, the cursor totals for each phase, and the original command and expiry probes. It checks every returned byte. A failed write budget, alarm on a plain operation, unexpected layout or interrupted measurement fails the run.
 
-The layout and collision cases use `strict: true` so they test the selected SQL schema. The local integer run repeats all six size cases on fresh keys with the default KV path and records them under `fast`. See the [capacity comparison](limiter/strings.md#local-storage-footprint). The bounded deployed layout test retains its original command budget.
+The layout and collision cases use `strict: true` so they test the selected SQL schema. The local integer run repeats all six size cases on fresh keys with the default KV path and records them under `fast`. See the [local capacity comparison](limiter/strings.md#local-storage-footprint). The bounded deployed layout test retains its original command budget. The [binding storage test](limiter/strings.md#deployed-1-kib-storage) separately measures packed strings on Cloudflare with and without TTLs.
 
 Each layout gets six fresh objects, plus a hash collision case and a command probe. Five use increasing 17-byte keys with 64 B, 256 B, 1 KiB, 4 KiB and 64 KiB binary values. The last uses 4,096 1 KiB values with keys permuted by multiplying the index by 2,063 modulo 4,096. Xorshift32 seeds differ per value and between phases. Each run inserts 8,256 keys, overwrites 5,320 and reads those 5,320 back, plus the small probes, setup and cleanup. The initial SQLite size, including connection setup, is excluded from expansion. The metrics include the first mutation's initialization reads. Hibernation and propagation can interrupt a measurement.
 
@@ -155,6 +155,8 @@ Use the corresponding environment variables above. `local-rest` launches a dispo
 ### Analytics and cleanup
 
 Before deletion, record the test namespace ID from Cloudflare. Query only that namespace using `CLOUDFLARE_ACCOUNT_ID` and `DOREDIS_NAMESPACE_ID` with a read-capable `CLOUDFLARE_API_TOKEN` or a Wrangler login. The [analytics helper](analytics.ts) accepts inclusive start and exclusive end timestamps and omits credentials and identifiers from output.
+
+Append `--rows` for up to 100 per-object, per-minute row counts including the object's location. Multiple objects in the same location and minute can produce separate rows with identical labels. Run workloads in separate minutes if you need to distinguish them.
 
 ```sh
 bun bench/analytics.ts 2026-12-17T14:15:00Z 2026-12-17T14:17:00Z

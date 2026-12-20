@@ -1,0 +1,17 @@
+{
+  "from": "2026-12-20T15:30:00Z",
+  "to": "2026-12-20T15:31:00Z",
+  "queried": "2026-12-20T15:41:21.888Z",
+  "durableObjectsPeriodicGroups": [
+    {
+      "dimensions": {
+        "coloCode": "ATL",
+        "datetimeMinute": "2026-12-20T15:30:00Z"
+      },
+      "sum": {
+        "rowsRead": 5949,
+        "rowsWritten": 2064
+      }
+    }
+  ]
+}

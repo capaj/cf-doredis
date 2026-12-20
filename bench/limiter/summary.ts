@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { layouts, keys, type measurePacking } from "./packing";
 import {
   bursts, cacheTrials, concurrency, quota, rounds, trials, type Burst, type CacheRow, type Row, type Trial,
   stringTrials, type StringRow, type Increments,
@@ -124,8 +125,45 @@ export function summary(run: Run<Row> & { checks: Burst[] }) {
   return lines.join("\n");
 }
 
-if (import.meta.main) {
+type Packing = Awaited<ReturnType<typeof measurePacking>> & { placement: string };
+
+export function packingSummary({results}: {results: Packing[]}) {
+  assert.deepEqual(results.map(r => r.layout), layouts);
+  const lines = [
+    "| Workload | Worker → object | Storage / payload | Insert reads | Warm GET reads | First pass reads |",
+    "| --- | --- | ---: | ---: | ---: | ---: |",
+  ];
+  for (const data of results) {
+    const {layout, placement, empty, insert, overwrite, get, cold} = data;
+    assert.match(placement, /^(local|remote)-IAD$/);
+    assert(data.object.cf && data.object.cf === data.object.trace);
+    assert.equal(data.keys, keys);
+    for (const sample of [insert, overwrite, get]) assert.equal(sample.boot, empty.boot);
+    const strict = layout === "strict";
+    assert.equal(insert.kvWrites - empty.kvWrites, strict ? 0 : layout === "cache" ? 2 * keys : keys);
+    assert.equal(overwrite.kvWrites - insert.kvWrites, strict ? 0 : keys);
+    assert.equal(insert.rowsWritten - empty.rowsWritten, strict ? keys : 0);
+    assert.equal(overwrite.rowsWritten - insert.rowsWritten, strict ? keys : 0);
+    assert.equal(get.kvWrites, overwrite.kvWrites);
+    assert.equal(get.rowsWritten, overwrite.rowsWritten);
+    assert.equal(get.setAlarms - empty.setAlarms, Number(layout === "cache"));
+    assert.equal(get.bytes, insert.bytes);
+    assert.equal(cold === null, strict);
+    const ratio = ((insert.bytes - empty.bytes) / (1024 * keys)).toFixed(2);
+    const reads = (n: number) => strict ? "—" : (n / keys).toFixed(2);
+    const label = {fast: "Fast SET", strict: "Strict SET", cache: "Fast getOrSet with TTL"}[layout];
+    lines.push(`| ${label} | IAD → ${data.object.cf} | ${ratio}× | ${reads(insert.kvReads - empty.kvReads)} | ` +
+      `${reads(get.kvReads - overwrite.kvReads)} | ${reads(cold?.kvReads ?? 0)} |`);
+  }
+  return lines.join("\n");
+}
+
+if (import.meta.main && Bun.argv[2] === "--packing") {
+  const file = Bun.argv[3] ?? import.meta.dir + "/../results/packing.json";
+  console.log(packingSummary(await Bun.file(file).json()));
+} else if (import.meta.main) {
   const mode = Bun.argv[2] === "--cache" ? "cache" : Bun.argv[2] === "--strings" ? "strings" : "limiter";
-  const file = Bun.argv[mode === "limiter" ? 2 : 3] ?? import.meta.dir + "/../results/" + mode + "-default.json";
+  const sample = mode === "cache" ? "cache-packed" : mode + "-default";
+  const file = Bun.argv[mode === "limiter" ? 2 : 3] ?? import.meta.dir + "/../results/" + sample + ".json";
   console.log(({cache: cacheSummary, strings: stringSummary, limiter: summary})[mode](await Bun.file(file).json()));
 }

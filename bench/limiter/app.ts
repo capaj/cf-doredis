@@ -1,8 +1,11 @@
 import { Redis, RedisDO, type RateLimitOptions } from "../../src/index";
+import { FastStrings } from "../../src/fast-strings";
+import { Meter } from "../../src/meter";
 import { asBytes } from "../../src/store";
 import { decodeUtf8, encodeUtf8 } from "../../src/types";
 import { locationCodes } from "../duel/location";
 import { checkWindow, type Counter } from "./kv";
+import { keys, layouts, measurePacking, packingKey, payload } from "./packing";
 import {
   bursts, cacheTrials, concurrency, quota, rounds, trials, type Burst, type CacheRow, type CacheTrial, type Row, type Trial,
   stringTrials, type StringTrial, type StringRow, type Increments,
@@ -15,6 +18,27 @@ const sdk = (trial: Trial) => ["sdk", "fast", "fresh", "switch", "fastDenied"].i
 
 export class LimiterDB extends RedisDO {
   locate() { return locationCodes(); }
+
+  async footprint() {
+    await this.ctx.storage.sync();
+    if (!this.meter) throw new Error("Enable DOREDIS_METRICS");
+    const {boot, rowsWritten, kvReads, kvWrites, setAlarms} = this.meter;
+    return {boot, rowsWritten, kvReads, kvWrites, setAlarms, bytes: this.ctx.storage.sql.databaseSize};
+  }
+
+  coldReads(cache: boolean) {
+    const meter = new Meter();
+    const fresh = new FastStrings(this.ctx.storage, meter);
+    fresh.nextExpiry();
+    const startup = meter.kvReads;
+    for (let i = 0; i < keys; i++) {
+      const row = fresh.get(encodeUtf8(packingKey(i)));
+      const expected = payload(keys + i, cache);
+      if (!row?.value || row.value.length !== expected.length || row.value.some((b, n) => b !== expected[n]) ||
+          (row.reset !== null) !== cache) throw new Error("Cold read failed");
+    }
+    return {startup, kvReads: meter.kvReads - startup};
+  }
 
   async verifyString(key: string) {
     const start = performance.now();
@@ -114,12 +138,16 @@ export default {
   async fetch(request, env) {
     if (!env.BENCH_TOKEN || request.method !== "POST" ||
         request.headers.get("authorization") !== "Bearer " + env.BENCH_TOKEN) return new Response(null, {status: 403});
-    const match = /^\/(\d)\/(locate|round|burst|cache|strings|increments)\/([a-f0-9]{8})\/(\d{1,2})$/.exec(new URL(request.url).pathname);
+    const match = /^\/(\d)\/(locate|round|burst|cache|strings|increments|packing)\/([a-f0-9]{8})\/(\d{1,2})$/.exec(new URL(request.url).pathname);
     if (!match) return new Response(null, {status: 404});
     const [, slot, action, id, n] = match;
     const name = "limiter-" + slot;
     const stub = () => env.DATABASE.getByName(name, Number(slot) % 2 ? { locationHint: "enam" } : {});
     const index = Number(n);
+    if (action === "packing" && index < layouts.length) {
+      const fresh = env.DATABASE.getByName("packing-" + id + "-" + index, {locationHint: "enam"});
+      return Response.json(await measurePacking(fresh, layouts[index]!));
+    }
     if (action === "locate") {
       const [worker, object] = await Promise.all([locationCodes(), stub().locate()]);
       return Response.json({ name, worker, object });

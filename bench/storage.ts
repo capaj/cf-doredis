@@ -56,11 +56,12 @@ async function sample(endpoint: Endpoint, layout: MetaLayout, bytes: number, shu
     assert.equal(get.rowsWritten, 0);
     assert.equal(get.kvWrites, 0);
     assert.equal(get.rowsRead, strict ? edits : 0);
-    assert.equal(get.kvReads, strict ? 0 : edits);
+    if (!strict && bytes === 1024) assert(get.kvReads! >= edits && get.kvReads! < edits * 1.25);
+    else assert.equal(get.kvReads, strict ? 0 : edits);
     assert.equal(done.setAlarms, 0);
     assert.equal(await c.dbsize(), keys);
     const expansion = (filled.bytes! - empty.bytes!) / (keys * bytes);
-    if (strict && layout === "integer" && bytes === 1024) assert(expansion > 1 && expansion < 2);
+    if (layout === "integer" && bytes === 1024) assert(expansion > 1 && expansion < 2);
     return {
       bytes, keys, shuffled, edits, emptyBytes: empty.bytes, filledBytes: filled.bytes, updatedBytes: updated.bytes,
       expansion, insert, overwrite, get,
