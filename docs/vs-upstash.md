@@ -27,11 +27,9 @@ Both cf-doredis and [Upstash's TypeScript client](https://upstash.com/docs/redis
 
 Suppose the app already runs on [Workers Paid](https://developers.cloudflare.com/workers/platform/pricing/) and serves 5 million requests a month. Both lookups hit every time. This estimate covers only the additional database cost for those reads. It excludes writes and the existing Worker bill, including the $5 monthly plan minimum.
 
-| Option | Estimated monthly cost | Calculation |
-| --- | ---: | --- |
-| cf-doredis | **$0.60** | 5 million sessions less 1 million included, at $0.15 per million |
-| Upstash Fixed | **$10** | Entry plan with no extra read regions |
-| Upstash Pay As You Go | **$20 plus storage** | 10 million GETs at $0.20 per 100,000 |
+![Estimated monthly database cost for 10 million reads with Cloudflare allowances available. cf-doredis costs $0.60, Upstash Fixed costs $10 and Upstash Pay As You Go costs $20 plus storage.](../assets/monthly-read-cost.svg)
+
+With **cf-doredis**, the two GETs share a session. Cloudflare includes 1 million of the 5 million sessions, leaving 4 million at $0.15 per million. **Upstash Pay As You Go** counts all 10 million GETs at $0.20 per 100,000. **Upstash Fixed** costs $10 for the entry plan with no extra read regions.
 
 The example uses [Cloudflare](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [Upstash](https://upstash.com/pricing/redis) prices checked on 20 December 2026. It assumes one database that fits the $10 plan's 250 MB storage, 50 GB monthly bandwidth and throughput limits. For smaller workloads, Upstash Free covers 500,000 commands per month.
 

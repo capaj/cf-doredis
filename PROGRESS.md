@@ -236,3 +236,7 @@ Reproduce with the [quick start](README.md) and [benchmark guide](bench/README.m
 
 - Prepared the first [npm release](https://www.npmjs.com/package/cf-doredis/v/0.4.0) and [GitHub release](https://github.com/capaj/cf-doredis/releases/tag/v0.4.0). The [quickstart](README.md#install-in-an-existing-worker) uses `npm install cf-doredis`. Preconnection stays opt-in. The SDK and bridge default to fast SET, INCR, rate limits and cache fills. Use strict mode for confirmed writes. Older versions cannot see packed keys.
 - Frozen install, strict TypeScript, 789 tests, local Worker integration and the packed consumer test passed. The CLI and bridge both reported 0.4.0. Redis 7.4.11 differential tests passed 20,246 seeded comparisons and 33 edge checks. The release archive also passed a clean install, init, Wrangler types, dry run and two local increments with the default lazy client.
+
+## 2026-12-21 · Read cost comparison
+
+- Replaced the table in the [Upstash guide](docs/vs-upstash.md#what-10-million-reads-could-cost) with a [monthly cost chart](assets/monthly-read-cost.svg). The chart uses the guide's 20 December estimates. Update the labels, bar lengths and text together when prices change.

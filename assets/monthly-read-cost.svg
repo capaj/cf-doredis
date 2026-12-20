@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="360" viewBox="0 0 800 360" role="img" aria-labelledby="title description" font-family="system-ui, sans-serif" fill="#f3f6fb">
+  <title id="title">Estimated monthly database cost for 10 million reads</title>
+  <desc id="description">Five million requests with two reads each. With Workers Paid already in use and Durable Object allowances available, cf-doredis costs $0.60. Upstash Fixed costs $10. Upstash Pay As You Go costs $20 plus storage. Bars exclude additional storage fees.</desc>
+  <rect width="800" height="360" rx="16" fill="#101620"/>
+  <text x="30" y="43" font-size="25" font-weight="650">10 million reads per month</text>
+  <text x="770" y="42" text-anchor="end" font-size="19" fill="#becbda">Estimated cost · USD</text>
+  <path d="M30 66H770" stroke="#394454"/>
+  <g transform="translate(30 0)" font-size="22" font-weight="600">
+    <text y="107">cf-doredis</text>
+    <text x="740" y="107" text-anchor="end" fill="#ff8095" font-size="25">$0.60</text>
+    <rect y="122" width="740" height="20" rx="4" fill="#253041"/>
+    <rect y="122" width="22.2" height="20" rx="4" fill="#ff8095"/>
+    <text y="186">Upstash Fixed</text>
+    <text x="740" y="186" text-anchor="end" fill="#48debf" font-size="25">$10</text>
+    <rect y="201" width="740" height="20" rx="4" fill="#253041"/>
+    <rect y="201" width="370" height="20" rx="4" fill="#48debf"/>
+    <text y="265">Upstash Pay As You Go</text>
+    <text x="740" y="265" text-anchor="end" fill="#48debf" font-size="25">$20<tspan fill="#becbda" font-size="19" font-weight="500"> + storage</tspan></text>
+    <rect y="280" width="740" height="20" rx="4" fill="#48debf"/>
+  </g>
+  <path d="M30 307v6 M215 307v6 M400 307v6 M585 307v6 M770 307v6" stroke="#718299"/>
+  <g fill="#acbbcf" font-size="17" text-anchor="middle">
+    <text x="30" y="336">$0</text>
+    <text x="215" y="336">$5</text>
+    <text x="400" y="336">$10</text>
+    <text x="585" y="336">$15</text>
+    <text x="770" y="336">$20</text>
+  </g>
+</svg>
