@@ -17,10 +17,10 @@ Forked from [Dhravya/radish](https://github.com/Dhravya/radish/tree/98768e8124ca
 
 ## Install in an existing Worker
 
-From the directory containing your Worker's Wrangler configuration, install the [GitHub prerelease](https://github.com/capaj/cf-doredis/releases/tag/v0.3.0) and initialize the binding. You can also [build the package from source](#test-a-local-package).
+From the directory containing your Worker's Wrangler configuration, install [cf-doredis from npm](https://www.npmjs.com/package/cf-doredis) and initialize the binding.
 
 ```sh
-npm install https://github.com/capaj/cf-doredis/releases/download/v0.3.0/cf-doredis-0.3.0.tgz
+npm install cf-doredis
 npx cf-doredis init
 npx wrangler types
 ```
@@ -96,7 +96,7 @@ npx cf-doredis init --env staging
 
 ## Test a local package
 
-From a checkout with Bun and Node installed, run `bun install --frozen-lockfile` and `npm pack`. Install the resulting archive in your app with `npm install /path/to/cf-doredis-0.3.0.tgz`, then run the same `init` and `wrangler types` commands. The package ships ESM JavaScript and type declarations. It has no runtime npm dependencies.
+From a checkout with Bun and Node installed, run `bun install --frozen-lockfile` and `npm pack`. Install the resulting archive in your app with `npm install /path/to/cf-doredis-0.4.0.tgz`, then run the same `init` and `wrangler types` commands. The package ships ESM JavaScript and type declarations. It has no runtime npm dependencies.
 
 ## Run locally
 
@@ -135,7 +135,9 @@ The quota check and conditional catalog lookup use one [billable RPC session](ht
 
 ## Write durability
 
-**Upgrading from 0.3.0?** On `main`, `set()`, `incr()`, `getOrSet()` and `rateLimit()` default to fast mode, including through the optional bridge. [Build from source](#test-a-local-package) to use these options before the next release. Await each result. The operation runs atomically on the object, which can reply before storage confirms it. A failure during that interval can restore a stale value, repeat a counter number, cause another cache miss or grant the same allowance again.
+**Upgrading from 0.3.0?** Starting in 0.4.0, `set()`, `incr()`, `getOrSet()` and `rateLimit()` default to fast mode, including through the optional bridge. Upgrade the client and the Durable Object together. Earlier releases cannot read the new [packed records](#choosing-a-storage-layout).
+
+Await each result. The operation runs atomically on the object, which can reply before storage confirms it. A failure during that interval can restore a stale value, repeat a counter number, cause another cache miss or grant the same allowance again.
 
 Use **`strict: true` on every write for a key** when losing an acknowledged write matters. Examples include locks, unique sequences and hard quotas. A strict cache hit waits for pending writes to the cached value and preserves its TTL.
 
@@ -242,13 +244,13 @@ The SQL columns come from SQLite cursors. The KV columns count keys accessed thr
 
 ### Latency from deployed Workers
 
-On 20 December 2026 we tested [the default fast mode on `main`](bench/duel/fast.md) against Upstash REST inside the same Ashburn Worker. The Durable Object was in Ashburn and Upstash served requests from Northern Virginia (`us-east-1`). Each operation had 128 pairs.
+On 20 December 2026 we tested [the default fast mode](bench/duel/fast.md) against Upstash REST inside the same Ashburn Worker. The Durable Object was in Ashburn and Upstash served requests from Northern Virginia (`us-east-1`). Each operation had 128 pairs.
 
 ![Ashburn latency in milliseconds. Fast SET with expiry took 7 ms median and 11 ms p95 with cf-doredis, versus 6 ms and 14 ms with Upstash.](assets/ashburn-latency.svg)
 
 **Two sequential GETs took 9 ms median with cf-doredis and 11 ms with Upstash.** Upstash had a 1 ms median advantage on SET with expiry. All 128 cf-doredis SETs used the fast path, which can [acknowledge a write before storage confirms it](#write-durability).
 
-**Waiting for the key?** On `main`, [`preconnect: true`](sdk/README.md#opening-a-session-early) opens the RPC session during other work. In a [separate Ashburn run](bench/duel/first.md) with a simulated 5 ms wait, the wait and first GET together took 7 ms median with preconnection, 11 ms with the default and 10 ms with Upstash. When the key was ready immediately, Upstash led 5 ms to 6 ms.
+**Waiting for the key?** By default the session opens on the first command. Opt in with [`preconnect: true`](sdk/README.md#opening-a-session-early) to open it during other work. In a [separate Ashburn run](bench/duel/first.md) with a simulated 5 ms wait, the wait and first GET together took 7 ms median with preconnection, 11 ms with the default and 10 ms with Upstash. When the key was ready immediately, Upstash led 5 ms to 6 ms.
 
 #### Earlier two-region tests with confirmed writes
 

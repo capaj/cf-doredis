@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import { mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { version } from "../package.json";
 import { startLocalWorker } from "../shim/local";
 
 const cwd = await mkdtemp(join(tmpdir(), "cf-doredis-npm-"));
@@ -100,6 +101,8 @@ async function checkBridge() {
       const client = new Bun.RedisClient("redis://127.0.0.1:" + port);
       try {
         assert.equal(await client.get("visits"), "2");
+        const info = await client.send("INFO", ["server"]);
+        assert.ok(String(info).split("\r\n").includes(`doredis_version:${version}`));
       } finally {
         client.close();
       }

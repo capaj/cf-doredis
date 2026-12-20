@@ -30,7 +30,7 @@ For applications using just the two native methods, `using session = await stub.
 
 ### Opening a session early
 
-If you already know the database but need to wait for a key, pass `preconnect: true` **before** starting that work. This option is available in [source builds](../README.md#test-a-local-package) after v0.3.0.
+If you already know the database but need to wait for a key, pass `preconnect: true` **before** starting that work. This option is available from 0.4.0 and defaults to `false`.
 
 ```ts
 async function lookup(
@@ -49,7 +49,7 @@ In the [Ashburn experiment](../bench/duel/first.md), a simulated 5 ms wait plus 
 
 ## SET and INCR
 
-On `main` after v0.3.0, `set()` and `incr()` default to `strict: false`. Use the default for replaceable data or approximate counters. Each operation runs atomically, is visible immediately on the live object and can return before storage confirms persistence. A failure during this interval can lose a write. In particular, a counter can issue the same number again. Always await the reply.
+Starting in 0.4.0, `set()` and `incr()` default to `strict: false`. Use the default for replaceable data or approximate counters. Each operation runs atomically, is visible immediately on the live object and can return before storage confirms persistence. A failure during this interval can lose a write. In particular, a counter can issue the same number again. Always await the reply.
 
 ```ts
 await redis.set("page", html, { ex: 300 })
