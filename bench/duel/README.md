@@ -1,8 +1,18 @@
 # cf-doredis RPC vs Upstash REST from Cloudflare Workers
 
-[Shared Virginia databases](results.md) · [Regional Durable Objects](regional.md) · [Worker source](app.ts) · [Runner](run.ts)
+[Fast writes in Ashburn](fast.md) · [Shared Virginia databases](results.md) · [Regional Durable Objects](regional.md) · [Worker source](app.ts) · [Runner](run.ts)
 
-Each comparison timed **both SDKs inside the same deployed Worker invocation**. We ran four short tests on 19 December 2026. Each had four concurrent requests, 896 Worker invocations and 128 pairs per operation. The second GET shares a handler with the first. The object names below identify separate SQLite databases within the same namespace.
+Each comparison timed **both SDKs inside the same deployed Worker invocation**. Each run had four concurrent requests, 896 Worker invocations and 128 pairs per operation. The second GET shares a handler with the first.
+
+## Fast writes in Ashburn
+
+On 20 December 2026 we ran the [current engine and SDK](https://github.com/capaj/cf-doredis/tree/b80cd23) against a fresh Upstash database. The first object (`shared-0`, no location hint) and Worker both reported Ashburn (IAD). Upstash reported `us-east-1` for the serving member, primary and all members. The [raw observations](../results/duel-fast-us-east-1.json) cover every operation in the [comparison chart](../../assets/ashburn-latency.svg).
+
+SET with expiry took 7 ms median and 11 ms p95 with cf-doredis, versus 6 ms and 14 ms with Upstash. These are SDK reply times. [Fast writes](../../README.md#write-durability) can be lost after acknowledgement. The earlier confirmed-write runs used different deployments, so the change in latency does not isolate the effect of durability.
+
+## Earlier two-region tests with confirmed writes
+
+We ran four short tests with v0.3.0 on 19 December 2026. The object names below identify separate SQLite databases within the same namespace.
 
 | Test | Worker for both clients | cf-doredis database | Upstash serving and primary region |
 | --- | --- | --- | --- |
@@ -29,7 +39,8 @@ We took the first matching object **before** timing. Even slots use ordinary fir
 
 ## What was measured
 
-- The [application](app.ts) imports the same `Redis` and `RedisDO` as [cf-doredis v0.3.0](https://github.com/capaj/cf-doredis/tree/v0.3.0). The object subclass adds one untimed location probe. Timed operations use `Redis.fromBinding()` with the default SQLite layout and one request-scoped RPC session. The first command includes session opening. Every response includes observed session, batch and command counts. The bridge and custom lookup methods are absent.
+- The [application](app.ts) imports `Redis` and `RedisDO` from the checkout. Timed operations use `Redis.fromBinding()` with the default SQLite layout and one request-scoped RPC session. The first command includes session opening. Every response includes observed session, batch and command counts. The bridge and custom lookup methods are absent.
+- For the fast run the benchmark subclass counts string puts dispatched with mode `fast`. The two untimed location probes recorded 49 fast puts after setup and warmup and 177 after timing. SET is the only timed mutation. The runner and chart require the difference to match all 128 SETs. The earlier v0.3.0 runs had no fast path.
 - Upstash uses [`@upstash/redis/cloudflare` 1.41.1](../worker/clients.ts) over HTTPS. Both clients disable automatic deserialization and use a five-second timeout. There are no command retries. Upstash auto-pipelining is enabled for the automatic pipeline trial. Both clients have automatic batching available for that trial and we check that each sent one batch.
 - Setup seeded 48 keys per dataset with a 30-minute expiry. Values are [deterministic printable ASCII](../worker/cases.ts). The first GET reads 256 B and the second reads a different 256 B key with the same client. The 1 KiB and 4 KiB reads start separate invocations. Each pipeline reads eight 4 KiB values in order. SET EX overwrites a 256 B value. Three dependent reads follow session → user → profile through three ordinary GETs on each SDK.
 - Provider order alternates evenly for each operation. [Worker timers](https://developers.cloudflare.com/workers/runtime-apis/performance/) include command submission, decoding and reply validation. They exclude fixture generation, client construction, placement probes, driver-to-Worker transit and cleanup. The handlers, objects and connection pools could already be warm. The first GET is the first call in a handler. This test measures latency with a small hot dataset. It provides no cold-start or saturation estimate.
@@ -37,9 +48,9 @@ We took the first matching object **before** timing. Even slots use ordinary fir
 
 ## Reproduce
 
-Run `bun install --frozen-lockfile`. Check the committed results offline with `bun test test/duel.test.ts`. Use `bun bench/duel/summary.ts --write` and `bun bench/duel/summary.ts --write --regional` to regenerate the two reports after a full run. Replace `--write` with `--readme` to print the corresponding short table for the project README.
+Run `bun install --frozen-lockfile`. Check the committed results offline with `bun test test/duel.test.ts`. Regenerate the fast report with `bun bench/duel/summary.ts --write --fast` and its graph with `bun bench/duel/chart.ts`. For the earlier two-region reports use `bun bench/duel/summary.ts --write` and `bun bench/duel/summary.ts --write --regional`. See the [earlier harness](https://github.com/capaj/cf-doredis/tree/b80cd23/bench/duel) for confirmed writes.
 
-Live tests consume resources. The four timed runs together issue 3,584 Worker invocations and 12,288 Redis commands per provider. Setup, probes and cleanup are extra. Use a disposable Upstash database in `us-east-1` with no other regions and an authenticated Wrangler session with the desired `CLOUDFLARE_ACCOUNT_ID`. Export `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` and `WORKERS_SUBDOMAIN` (the label before `.workers.dev`). Use a fresh Worker name and a clean, ignored `.bench/duel` directory. Keep secrets private.
+One live run uses 896 timed Worker invocations and 3,072 Redis commands per provider. Setup, probes and cleanup are extra. Use a disposable Upstash database in `us-east-1` with no other regions and an authenticated Wrangler session with the desired `CLOUDFLARE_ACCOUNT_ID`. Export `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` and `WORKERS_SUBDOMAIN` (the label before `.workers.dev`). Use a fresh Worker name and a clean, ignored `.bench/duel` directory. Keep secrets private.
 
 ```sh
 umask 077
@@ -56,6 +67,22 @@ bun bench/duel/run.ts ready us-east-1 --bounded
 ```
 
 Wait for the requested placement before using each deployment. A 404 or a stale region on the readiness check can occur during propagation. Repeat only the readiness check until it reports the expected Worker.
+
+### Reproduce the fast chart only
+
+Run `bun bench/duel/run.ts locate us-east-1 --bounded --shared=0`. Use the first slot from 0 to 9 with IAD on both Worker and object probes and `us-east-1` on all Upstash members. Stop if none match. Substitute the selected slot below. Verify 48 keys seeded, successful probes and 48 deletions per provider. On failure, stop and follow [teardown](#teardown).
+
+```sh
+export SHARED_SLOT=0
+bun bench/duel/run.ts seed us-east-1 --bounded --shared="$SHARED_SLOT"
+bun bench/duel/run.ts probe us-east-1 --bounded --shared="$SHARED_SLOT"
+bun bench/duel/run.ts run us-east-1 --bounded --shared="$SHARED_SLOT"
+bun bench/duel/run.ts clean us-east-1 --bounded --shared="$SHARED_SLOT"
+bun bench/duel/summary.ts --write --fast
+bun bench/duel/chart.ts
+```
+
+Continue directly to [teardown](#teardown). The following sections describe an optional larger experiment. New runs write `duel-fast-*.json` separately from the historical datasets. Only the shared Ashburn run feeds the fast report and chart.
 
 ### Select the Ashburn objects
 

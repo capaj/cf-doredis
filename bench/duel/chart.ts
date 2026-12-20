@@ -1,15 +1,14 @@
-import { summarize } from "./summary";
+import { loadRun } from "./summary";
 
 export async function latencyChart() {
-  const run = await Bun.file(import.meta.dir + "/../results/duel-us-east-1.json").json();
-  const { metrics, sequential } = summarize(run, "us-east-1");
+  const { metrics, sequential } = await loadRun("us-east-1", "fast");
   const rows = [
     ["get", "First GET", "256 B"],
     ["repeat", "Second GET", "256 B · same request"],
     ["both", "Both GETs", "Total for the pair"],
     ["chain", "3 dependent GETs", "Session → user → profile"],
     ["batch", "GET pipeline", "8 × 4 KiB"],
-    ["set", "SET with expiry", "256 B · confirmed write"],
+    ["set", "SET with expiry", "256 B · fast mode"],
   ] as const;
   const colors = ["#ff8095", "#48debf"];
   const svg = [

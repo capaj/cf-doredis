@@ -23,7 +23,7 @@ export type Observation = Row & {
   rpc: { connections: number; messages: number; commands: number };
   autoPipelines?: number;
 };
-type Codes = { trace: string | null; cf: string | null };
+type Codes = { trace: string | null; cf: string | null; fastWrites?: number };
 export type Location = {
   region: Region; name: string; ingress: string; placement: string; worker: Codes; object: Codes;
 };
@@ -50,6 +50,13 @@ export function memberRegions(info: string) {
   };
 }
 export type Placement = Location & { upstash: ReturnType<typeof memberRegions> };
+export function checkFastWrites({ before, after }: Run["location"]) {
+  const start = before.object.fastWrites;
+  const end = after.object.fastWrites;
+  if (start === undefined || end === undefined || end - start !== samples) {
+    throw new Error("Expected one fast write per SET trial");
+  }
+}
 export function checkPlacement(check: Placement, region: Region, name: string, placement: string, regional: boolean) {
   checkLocation(check, region, name, placement, regional ? colos[region] : "IAD");
   if (placement.split("-")[1] !== colos[region]) throw new Error("Wrong Worker location");

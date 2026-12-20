@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { latencyChart } from "../bench/duel/chart";
-import { lanes, memberRegions, operations, pair, regions, samples, trials, type Run } from "../bench/duel/cases";
+import { checkFastWrites, lanes, memberRegions, operations, pair, regions, samples, trials, type Run } from "../bench/duel/cases";
 import { readmeTable, report, summarize } from "../bench/duel/summary";
 
 for (const region of regions) {
@@ -76,12 +76,22 @@ test("Upstash INFO retains region evidence without storing member identifiers", 
   expect(() => memberRegions("local_member:us-east-1-a")).toThrow("Missing Upstash region");
 });
 
-test("the published paired latency tables reproduce from both deployed runs", async () => {
+test("the published paired latency tables reproduce from the deployed runs", async () => {
   expect(await report()).toBe(await Bun.file(import.meta.dir + "/../bench/duel/results.md").text());
-  expect(await report(true)).toBe(await Bun.file(import.meta.dir + "/../bench/duel/regional.md").text());
+  expect(await report("regional")).toBe(await Bun.file(import.meta.dir + "/../bench/duel/regional.md").text());
+  expect(await report("fast")).toBe(await Bun.file(import.meta.dir + "/../bench/duel/fast.md").text());
 });
 
-test("the Upstash comparison chart reproduces from the Ashburn run", async () => {
+test("the fast benchmark rejects missing counters and fallback writes", async () => {
+  const { location } = await Bun.file(import.meta.dir + "/../bench/results/duel-fast-us-east-1.json").json() as Run;
+  checkFastWrites(location);
+  location.after.object.fastWrites! -= 1;
+  expect(() => checkFastWrites(location)).toThrow("Expected one fast write");
+  delete location.before.object.fastWrites;
+  expect(() => checkFastWrites(location)).toThrow("Expected one fast write");
+});
+
+test("the Upstash comparison chart reproduces from the fast Ashburn run", async () => {
   const asset = "../assets/ashburn-latency.svg";
   expect(await Bun.file(import.meta.dir + "/" + asset).text()).toBe(await latencyChart());
   expect(await Bun.file(import.meta.dir + "/../docs/vs-upstash.md").text()).toContain(`](${asset})`);
@@ -91,5 +101,5 @@ test("the project README shows the measured locations and latencies for each set
   const readme = await Bun.file(import.meta.dir + "/../README.md").text();
   const parts = readme.split("#### One cf-doredis database per Worker region");
   expect(parts[0]).toContain(await readmeTable());
-  expect(parts[1]).toContain(await readmeTable(true));
+  expect(parts[1]).toContain(await readmeTable("regional"));
 });

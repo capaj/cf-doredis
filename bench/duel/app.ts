@@ -5,8 +5,20 @@ import { rest } from "../worker/clients";
 import { memberRegions, pair, samples, trials, type Region, type Row, type Timing, type Trial } from "./cases";
 
 export class BenchmarkDB extends RedisDO {
+  #fastWrites = 0;
+
+  constructor(...args: ConstructorParameters<typeof RedisDO>) {
+    super(...args);
+    const strings = this.store.fastStrings!;
+    const put = strings.put.bind(strings);
+    strings.put = (key, value, mode, previous) => {
+      put(key, value, mode, previous);
+      if (mode === "fast") this.#fastWrites++;
+    };
+  }
+
   async locate() {
-    return locationCodes();
+    return { ...await locationCodes(), fastWrites: this.#fastWrites };
   }
 }
 

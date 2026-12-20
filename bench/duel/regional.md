@@ -1,6 +1,6 @@
 # One cf-doredis object per Worker location
 
-Both clients run in the same deployed Worker. Times include the current cf-doredis RPC client or Upstash REST client. Each cell gives p50 / p95 / p99 in milliseconds by nearest rank. Δ is the median paired difference in milliseconds, cf-doredis minus Upstash. Wins, ties and losses are from cf-doredis’s perspective. See the [method](README.md).
+Both clients ran in the same deployed Worker. We timed cf-doredis v0.3.0 RPC with confirmed writes and Upstash REST. Each cell gives p50 / p95 / p99 in milliseconds by nearest rank. Δ is the median paired difference in milliseconds, cf-doredis minus Upstash. Wins, ties and losses are from cf-doredis’s perspective. See the [method](README.md).
 
 ## Worker in Ashburn (IAD)
 

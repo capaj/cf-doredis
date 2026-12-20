@@ -1,4 +1,4 @@
-import { checkPlacement, checkRpc, lanes, operations, regions, samples, trials, type Operation, type Region, type Run } from "./cases";
+import { checkFastWrites, checkPlacement, checkRpc, lanes, operations, regions, samples, trials, type Operation, type Region, type Run } from "./cases";
 
 export const labels: Record<Operation, string> = {
   get: "First GET · 256 B",
@@ -63,26 +63,34 @@ export function summarize(run: Run, region: Region, regional = false) {
   return { placement, metrics, sequential };
 }
 
-async function* runs(regional: boolean) {
+type Suite = "fast" | "shared" | "regional";
+
+export async function loadRun(region: Region, suite: Suite) {
+  const file = `../results/duel-${suite === "shared" ? "" : suite + "-"}${region}.json`;
+  const run = await Bun.file(import.meta.dir + "/" + file).json() as Run;
+  if (suite === "fast") checkFastWrites(run.location);
+  return { file, run, ...summarize(run, region, suite === "regional") };
+}
+
+async function* runs(suite: Suite) {
   let sharedName: string | undefined;
   for (const region of regions) {
-    const file = `../results/duel-${regional ? "regional-" : ""}${region}.json`;
-    const run = await Bun.file(import.meta.dir + "/" + file).json() as Run;
-    const result = summarize(run, region, regional);
-    const { name, worker, object, upstash } = run.location.before;
-    if (!regional && sharedName && name !== sharedName) throw new Error("Different shared objects");
+    if (suite === "fast" && region !== "us-east-1") continue;
+    const result = await loadRun(region, suite);
+    const { name, worker, object, upstash } = result.run.location.before;
+    if (suite === "shared" && sharedName && name !== sharedName) throw new Error("Different shared objects");
     sharedName = name;
     const city = (colo: string) => colo === "IAD" ? "Ashburn (IAD)" : "Frankfurt (FRA)";
-    yield { file, run, name, caller: city(worker.cf!), database: city(object.cf!), upstash, ...result };
+    yield { name, caller: city(worker.cf!), database: city(object.cf!), upstash, ...result };
   }
 }
 
-export async function readmeTable(regional = false) {
+export async function readmeTable(suite: Suite = "shared") {
   const lines = [
     "| Worker | Database | First GET | Next GET | 8 GETs | SET EX | 3 linked GETs |",
     "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
   ];
-  for await (const { caller, database, upstash, metrics } of runs(regional)) {
+  for await (const { caller, database, upstash, metrics } of runs(suite)) {
     const values = (side: "embedded" | "upstash") => ["get", "repeat", "batch", "set", "chain"]
       .map(op => metrics.find(m => m.op === op)![side].slice(0, 2).join(" / ")).join(" | ");
     lines.push(
@@ -92,16 +100,19 @@ export async function readmeTable(regional = false) {
   return lines.join("\n");
 }
 
-export async function report(regional = false) {
+export async function report(suite: Suite = "shared") {
   const lines = [
-    regional ? "# One cf-doredis object per Worker location" : "# Both databases in Northern Virginia",
+    suite === "fast" ? "# Ashburn with fast writes" :
+      suite === "regional" ? "# One cf-doredis object per Worker location" : "# Both databases in Northern Virginia",
     "",
-    "Both clients run in the same deployed Worker. Times include the current cf-doredis RPC client or Upstash REST client. " +
+    "Both clients ran in the same deployed Worker. We timed " +
+      (suite === "fast" ? "cf-doredis RPC in fast mode" : "cf-doredis v0.3.0 RPC with confirmed writes") + " and Upstash REST. " +
       "Each cell gives p50 / p95 / p99 in milliseconds by nearest rank. " +
       "Δ is the median paired difference in milliseconds, cf-doredis minus Upstash. " +
       "Wins, ties and losses are from cf-doredis’s perspective. See the [method](README.md).",
   ];
-  for await (const { file, run, name, caller, database, upstash, metrics, sequential } of runs(regional)) {
+  if (suite === "fast") lines.push("", `All ${samples} timed SETs used the default fast path. cf-doredis can acknowledge a write before storage confirms it. These times measure the SDK reply.`);
+  for await (const { file, run, name, caller, database, upstash, metrics, sequential } of runs(suite)) {
     lines.push("", `## Worker in ${caller}`, "",
       "| Client | Worker execution | Database location |",
       "| --- | --- | --- |",
@@ -121,15 +132,15 @@ export async function report(regional = false) {
 }
 
 if (import.meta.main) {
-  const regional = Bun.argv.includes("--regional");
+  const suite = Bun.argv.includes("--fast") ? "fast" : Bun.argv.includes("--regional") ? "regional" : "shared";
   if (Bun.argv.includes("--readme")) {
-    console.log(await readmeTable(regional));
+    console.log(await readmeTable(suite));
     process.exit(0);
   }
-  const text = await report(regional);
-  const file = Bun.file(import.meta.dir + (regional ? "/regional.md" : "/results.md"));
+  const text = await report(suite);
+  const file = Bun.file(import.meta.dir + "/" + (suite === "shared" ? "results" : suite) + ".md");
   if (Bun.argv[2] === "--write") await Bun.write(file, text);
   else if (Bun.argv[2] === "--check") {
-    if (await file.text() !== text) throw new Error("Regenerate the two-region report");
+    if (await file.text() !== text) throw new Error("Regenerate the benchmark report");
   } else console.log(text);
 }

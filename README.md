@@ -242,7 +242,13 @@ The SQL columns come from SQLite cursors. The KV columns count keys accessed thr
 
 ### Latency from deployed Workers
 
-**In both Ashburn runs, the second GET took 2 ms with cf-doredis and 5 ms with Upstash at the median.** First reads were close at 6–7 ms. Upstash had lower median latency for pipelines and writes with expiry. These paired tests predate the fast default. The [new SET timings](#set-and-incr) come from a separate run without Upstash.
+On 20 December 2026 we tested [the default fast mode on `main`](bench/duel/fast.md) against Upstash REST inside the same Ashburn Worker. The Durable Object was in Ashburn and Upstash served requests from Northern Virginia (`us-east-1`). Each operation had 128 pairs.
+
+![Ashburn latency in milliseconds. Fast SET with expiry took 7 ms median and 11 ms p95 with cf-doredis, versus 6 ms and 14 ms with Upstash.](assets/ashburn-latency.svg)
+
+**Two sequential GETs took 9 ms median with cf-doredis and 11 ms with Upstash.** Upstash had a 1 ms median advantage on SET with expiry. All 128 cf-doredis SETs used the fast path, which can [acknowledge a write before storage confirms it](#write-durability).
+
+#### Earlier two-region tests with confirmed writes
 
 On 19 December 2026 we timed the v0.3.0 `Redis.fromBinding()` RPC client and the Upstash REST SDK inside the same deployed Worker. Each cell shows **p50 / p95 in milliseconds** across 128 pairs. The first GET opens the RPC session. The next GET reads a different key in the same request. Both GETs and SET EX use 256 B values. The eight GETs form one pipeline of 4 KiB values. The three linked GETs look up a session, then a user, then a profile.
 

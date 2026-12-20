@@ -218,3 +218,9 @@ Reproduce with the [quick start](README.md) and [benchmark guide](bench/README.m
 - Linked [Upstash Redis](docs/vs-upstash.md) and [Radish](docs/vs-radish.md) comparisons from the README. The Upstash guide uses published prices and the paired v0.3.0 measurements. Recheck prices and write durability when updating the comparison.
 - Run `bun bench/duel/chart.ts` to regenerate the [latency chart](assets/ashburn-latency.svg) from the Ashburn samples. The benchmark tests check the chart and its link in the Upstash guide.
 - Repeated the local expiry check against Radish `98768e8` and the cf-doredis bridge at `917daa8`. With a pending TTL, 1,024 GETs scheduled 1,024 alarms upstream when sent individually and 64 in groups of 16. The bridge scheduled zero in both fast and strict mode. Both guides' examples passed strict TypeScript checks and ran on local workerd with a freshly packed client.
+
+## 2026-12-20 · Fast writes versus Upstash in Ashburn
+
+- Reran the [paired benchmark](bench/duel/fast.md) with the engine and SDK at `b80cd23`. Worker and object both reported IAD, and Upstash reported `us-east-1`. All 1,024 pairs validated across 896 invocations. The benchmark object's fast write count increased from 49 to 177 for 128 timed SETs. With expiry, the median and p95 reply times were 7 and 11 ms for cf-doredis versus 6 and 14 ms for Upstash.
+- The [graph](assets/ashburn-latency.svg) now uses the [fast run](bench/results/duel-fast-us-east-1.json) exclusively. Run `bun bench/duel/summary.ts --write --fast` and `bun bench/duel/chart.ts` to regenerate. The two-region results remain historical v0.3.0 measurements. Different deployments prevent attributing the entire change to fast writes. Frankfurt was not rerun.
+- TypeScript and 784 tests passed. Both providers deleted 48 keys. Upstash DBSIZE returned zero. The unclaimed test database expires automatically. Confirmed removal of the temporary Worker and namespace and discarded local credentials.

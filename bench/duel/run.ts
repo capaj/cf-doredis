@@ -1,4 +1,4 @@
-import { checkPlacement, checkRpc, lanes, regions, samples, trials, type Placement, type Observation, type Region, type Run } from "./cases";
+import { checkFastWrites, checkPlacement, checkRpc, lanes, regions, samples, trials, type Placement, type Observation, type Region, type Run } from "./cases";
 
 const [action = "", target, flag, option] = Bun.argv.slice(2);
 const [, mode = "", slot = ""] = (option ?? "--shared=0").match(/^--(shared|regional)=([0-9])$/) ?? [];
@@ -76,10 +76,11 @@ if (action === "probe") {
   const finished = new Date();
   const location = { before, after: await invoke<Placement>("locate") };
   const header = { region, started, finished, lanes, missed, location };
-  const path = `bench/results/duel-${regional ? "regional-" : ""}${region}.json`;
+  const path = `bench/results/duel-fast-${regional ? "regional-" : ""}${region}.json`;
   console.log({ ...header, placement: ready.placement, invocations: observations.length, failed });
   checkPlacement(location.after, region, name, ready.placement, regional);
   if (missed.length || failed) throw new Error("Incomplete run");
+  checkFastWrites(location);
   await Bun.write(path, JSON.stringify(header).slice(0, -1) + ',\n"observations":[\n' +
     observations.map(o => JSON.stringify(o)).join(",\n") + "\n]}\n");
 }
