@@ -41,18 +41,13 @@ After those allowances, the same sessions cost $0.75 and 10 million single-row r
 
 ## Which calls are faster?
 
-We timed both clients inside the **same Ashburn Worker** on 19 December 2026. The Durable Object was in Ashburn and Upstash served requests from Northern Virginia (`us-east-1`). These are **median / p95 milliseconds** from [128 pairs per operation](../bench/duel/results.md#worker-in-ashburn-iad).
+We timed both clients inside the **same Ashburn Worker** on 19 December 2026. The Durable Object was in Ashburn and Upstash served requests from Northern Virginia (`us-east-1`). We measured [128 pairs per operation](../bench/duel/results.md#worker-in-ashburn-iad). The median shows a typical time. The 95th percentile shows how long it took for 95% of calls to finish.
 
-| Operation | cf-doredis RPC | Upstash REST |
-| --- | ---: | ---: |
-| First GET, 256 B | 7 / 13 | 6 / 11 |
-| Next GET in the same request, 256 B | 2 / 5 | 5 / 10 |
-| Both GETs together | 9 / 17 | 11 / 20 |
-| Three dependent GETs | 12 / 26 | 16 / 25 |
-| Pipeline of eight 4 KiB GETs | 8 / 22 | 6 / 13 |
-| SET with expiry, 256 B | 27 / 31 | 6 / 10 |
+![Median and p95 latency in milliseconds for six operations. The two sequential GETs together took 9 ms median and 17 ms p95 with cf-doredis, versus 11 ms and 20 ms with Upstash.](../assets/ashburn-latency.svg)
 
-Session reuse helped sequential reads. Upstash won the first read, pipeline and expiring write. The [paired test](../bench/duel/README.md#what-was-measured) used cf-doredis v0.3.0 with confirmed writes and excluded the trip from the visitor to the Worker. The [newer fast-write measurements](../bench/limiter/strings.md) come from a separate run. On `main`, an acknowledged fast write can be lost. Use [`strict: true`](../README.md#write-durability) consistently when that matters.
+**Reusing the session paid off on the second GET.** Its median was 2 ms with cf-doredis and 5 ms with Upstash. Upstash was faster on the first read, the pipeline and the expiring write.
+
+The [paired test](../bench/duel/README.md#what-was-measured) used cf-doredis v0.3.0 with confirmed writes and excluded the trip from the visitor to the Worker. The [newer fast-write measurements](../bench/limiter/strings.md) come from a separate run. On `main`, an acknowledged fast write can be lost. Use [`strict: true`](../README.md#write-durability) consistently when that matters.
 
 **Placement can outweigh the choice of client.** From [Frankfurt](../bench/duel/results.md#worker-in-frankfurt-fra), the first GET to those same Virginia databases took 97 ms median for both. [A Frankfurt object](../bench/duel/regional.md#worker-in-frankfurt-fra) took 7 ms, but it held independent data. We didn't test a Frankfurt Upstash replica. Choose [Upstash read regions](https://upstash.com/docs/redis/features/globaldatabase) if you need that replication.
 

@@ -216,4 +216,5 @@ Reproduce with the [quick start](README.md) and [benchmark guide](bench/README.m
 ## 2026-12-20 · Guides for choosing a database
 
 - Linked [Upstash Redis](docs/vs-upstash.md) and [Radish](docs/vs-radish.md) comparisons from the README. The Upstash guide uses published prices and the paired v0.3.0 measurements. Recheck prices and write durability when updating the comparison.
+- Run `bun bench/duel/chart.ts` to regenerate the [latency chart](assets/ashburn-latency.svg) from the Ashburn samples. The benchmark tests check the chart and its link in the Upstash guide.
 - Repeated the local expiry check against Radish `98768e8` and the cf-doredis bridge at `917daa8`. With a pending TTL, 1,024 GETs scheduled 1,024 alarms upstream when sent individually and 64 in groups of 16. The bridge scheduled zero in both fast and strict mode. Both guides' examples passed strict TypeScript checks and ran on local workerd with a freshly packed client.

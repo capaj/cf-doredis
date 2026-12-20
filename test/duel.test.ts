@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { latencyChart } from "../bench/duel/chart";
 import { lanes, memberRegions, operations, pair, regions, samples, trials, type Run } from "../bench/duel/cases";
 import { readmeTable, report, summarize } from "../bench/duel/summary";
 
@@ -78,6 +79,12 @@ test("Upstash INFO retains region evidence without storing member identifiers", 
 test("the published paired latency tables reproduce from both deployed runs", async () => {
   expect(await report()).toBe(await Bun.file(import.meta.dir + "/../bench/duel/results.md").text());
   expect(await report(true)).toBe(await Bun.file(import.meta.dir + "/../bench/duel/regional.md").text());
+});
+
+test("the Upstash comparison chart reproduces from the Ashburn run", async () => {
+  const asset = "../assets/ashburn-latency.svg";
+  expect(await Bun.file(import.meta.dir + "/" + asset).text()).toBe(await latencyChart());
+  expect(await Bun.file(import.meta.dir + "/../docs/vs-upstash.md").text()).toContain(`](${asset})`);
 });
 
 test("the project README shows the measured locations and latencies for each setup", async () => {
