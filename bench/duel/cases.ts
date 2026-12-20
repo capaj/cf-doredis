@@ -1,6 +1,11 @@
 export const regions = ["us-east-1", "eu-central-1"] as const;
 export type Region = typeof regions[number];
 export const trials = ["get", "get1k", "get4k", "batch", "set", "auto", "chain"] as const;
+export const firstTrials = {
+  first: ["sdk", "combined", "direct", "fetch", "echo"],
+  overlap: ["lazy0", "early0", "lazy5", "early5", "lazy10", "early10"],
+} as const;
+export type FirstTrial = typeof firstTrials[keyof typeof firstTrials][number];
 export type Trial = typeof trials[number];
 export const operations = [...trials, "repeat"] as const;
 export type Operation = typeof operations[number];

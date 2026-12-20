@@ -1,8 +1,10 @@
 import { Redis, RedisDO } from "../../src/index";
+import { executeBatch } from "../../src/rpc";
+import { argumentsFor, deserialize } from "../../sdk/protocol";
 import { locationCodes } from "./location";
 import { fixtures } from "../worker/cases";
 import { rest } from "../worker/clients";
-import { memberRegions, pair, samples, trials, type Region, type Row, type Timing, type Trial } from "./cases";
+import { firstTrials, memberRegions, pair, samples, trials, type Region, type Row, type Timing, type Trial } from "./cases";
 
 export class BenchmarkDB extends RedisDO {
   #fastWrites = 0;
@@ -19,6 +21,26 @@ export class BenchmarkDB extends RedisDO {
 
   async locate() {
     return { ...await locationCodes(), fastWrites: this.#fastWrites };
+  }
+
+  async combined(commands: Uint8Array[][]) {
+    const session = this.openSession();
+    const result = await session.execute(commands, false);
+    if (!Array.isArray(result) || !(result[0] instanceof Uint8Array)) throw new Error("Missing GET");
+    return { session, value: result[0] };
+  }
+
+  async direct(commands: Uint8Array[][]) {
+    const result = await executeBatch(this, commands, false);
+    if (!Array.isArray(result) || !(result[0] instanceof Uint8Array)) throw new Error("Missing GET");
+    return result[0];
+  }
+
+  echo(value: string) { return value; }
+
+  override async fetch(req: Request) {
+    const key = new URL(req.url).searchParams.get("key");
+    return new Response(await this.direct([argumentsFor({ args: ["GET", key], binary: false })]));
   }
 }
 
@@ -59,6 +81,59 @@ function dataset(prefix: string) {
 
 const blank = (): Timing => ({ embedded: null, upstash: null });
 
+async function firstGet(
+  stub: DurableObjectStub<BenchmarkDB>, env: Env, name: string, label: string, index: number,
+  {key, value}: {key: string; value: string},
+) {
+  const variant = [...firstTrials.first, ...firstTrials.overlap].find(v => v === label);
+  if (!variant || index >= samples) return new Response(null, {status: 400});
+  const region = env.REGION;
+  const ms = blank();
+  const wait = /^(early|lazy)(\d+)$/.exec(variant);
+  if (wait) {
+    const preconnect = wait[1] === "early", delay = Number(wait[2]);
+    const get = blank();
+    for (const side of pair(index, "get")) {
+      const start = performance.now();
+      using client = side === "embedded" ? Redis.fromBinding(stub, {
+        automaticDeserialization: false, timeoutMs: 5000, preconnect,
+      }) : null;
+      const provider = client ?? rest(env.UPSTASH_URL, env.UPSTASH_TOKEN, false);
+      if (delay) await scheduler.wait(delay);
+      const lookup = performance.now();
+      if (await provider.get(key) !== value) return new Response(null, {status: 502});
+      const end = performance.now();
+      ms[side] = end - start;
+      get[side] = end - lookup;
+      if (client && (client.stats.connections !== 1 || client.stats.messages !== 1 || client.stats.commands !== 1)) {
+        throw new Error("Unexpected RPC count");
+      }
+    }
+    return Response.json({region, name, index, variant, ms, get});
+  }
+
+  using db = Redis.fromBinding(stub, { automaticDeserialization: false, timeoutMs: 5000 });
+  const redis = rest(env.UPSTASH_URL, env.UPSTASH_TOKEN, false);
+  for (const side of pair(index, "get")) {
+    const start = performance.now();
+    let answer;
+    if (side === "upstash") answer = await redis.get(key);
+    else if (variant === "sdk") answer = await db.get(key);
+    else if (variant === "echo") answer = await stub.echo(value);
+    else if (variant === "fetch") {
+      answer = await (await stub.fetch("https://db.internal/?key=" + encodeURIComponent(key))).text();
+    } else {
+      const call = {args: ["GET", key], binary: false};
+      const commands = [argumentsFor(call)];
+      using opened = variant === "combined" ? await stub.combined(commands) : null;
+      answer = deserialize(call, opened ? opened.value : await stub.direct(commands), false);
+    }
+    if (answer !== value) return new Response(null, {status: 502});
+    ms[side] = performance.now() - start;
+  }
+  return Response.json({region, name, index, variant, ms});
+}
+
 export default {
   async fetch(request, env) {
     if (!env.BENCH_TOKEN || request.headers.get("authorization") !== "Bearer " + env.BENCH_TOKEN ||
@@ -78,10 +153,16 @@ export default {
       const [worker, object, upstash] = await Promise.all([locationCodes(), stub.locate(), locateUpstash(env)]);
       return Response.json({ region, ingress, name, worker, object, upstash });
     }
-    using db = Redis.fromBinding(env.DATABASE.getByName(name), { automaticDeserialization: false, timeoutMs: 5000 });
-    const redis = rest(env.UPSTASH_URL, env.UPSTASH_TOKEN, path.startsWith("/auto/"));
+    const stub = env.DATABASE.getByName(name);
     const prefix = env.PREFIX + ":" + name;
     const { small, medium, large, chain, writeKey, seed } = dataset("{" + prefix + "}");
+    const first = /^\/first\/([a-z0-9]+)\/(\d{1,3})$/.exec(path);
+    if (first) {
+      const index = Number(first[2]);
+      return firstGet(stub, env, name, first[1]!, index, small[index % small.length]!);
+    }
+    using db = Redis.fromBinding(stub, { automaticDeserialization: false, timeoutMs: 5000 });
+    const redis = rest(env.UPSTASH_URL, env.UPSTASH_TOKEN, path.startsWith("/auto/"));
     if (path === "/seed" && (region === "us-east-1" || regional)) {
       const pipeline = redis.pipeline();
       const rpc = db.pipeline();

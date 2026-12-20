@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { latencyChart } from "../bench/duel/chart";
 import { checkFastWrites, lanes, memberRegions, operations, pair, regions, samples, trials, type Run } from "../bench/duel/cases";
 import { readmeTable, report, summarize } from "../bench/duel/summary";
+import { firstTable, summarizeFirst, type FirstRun } from "../bench/duel/first";
 
 for (const region of regions) {
   test(`regional ${region} checks location before and after the benchmark and for each row`, async () => {
@@ -95,6 +96,32 @@ test("the Upstash comparison chart reproduces from the fast Ashburn run", async 
   const asset = "../assets/ashburn-latency.svg";
   expect(await Bun.file(import.meta.dir + "/" + asset).text()).toBe(await latencyChart());
   expect(await Bun.file(import.meta.dir + "/../docs/vs-upstash.md").text()).toContain(`](${asset})`);
+});
+
+test("the first GET comparison includes session setup and both providers' waits", async () => {
+  const report = await Bun.file(import.meta.dir + "/../bench/duel/first.md").text();
+  for (const test of ["first", "overlap"] as const) {
+    expect(report).toContain(await firstTable(test));
+    const data = await Bun.file(import.meta.dir + `/../bench/results/duel-${test}.json`).json() as FirstRun;
+    for (const result of summarizeFirst(test, data)) {
+      expect(result.wins + result.losses + result.ties).toBe(samples);
+    }
+    if (test === "overlap") {
+      for (const row of data.observations) {
+        const delay = Number(row.variant.match(/\d+$/)![0]);
+        for (const side of ["embedded", "upstash"] as const) {
+          expect(row.ms[side]! - row.get![side]!).toBeGreaterThanOrEqual(delay);
+        }
+      }
+      const get = data.observations[0]!.get!;
+      const original = get.embedded;
+      get.embedded = null;
+      expect(() => summarizeFirst(test, data)).toThrow("Invalid GET time");
+      get.embedded = original;
+    }
+    data.observations[0]!.index = 1;
+    expect(() => summarizeFirst(test, data)).toThrow("Invalid observation");
+  }
 });
 
 test("the project README shows the measured locations and latencies for each setup", async () => {

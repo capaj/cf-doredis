@@ -47,6 +47,8 @@ We timed both clients inside the **same Ashburn Worker** on 20 December 2026. Th
 
 **Reusing the session paid off on the second GET.** Its median was 2 ms with cf-doredis and 5 ms with Upstash. Across both reads together, cf-doredis finished first in 93 of 128 pairs. Upstash had the lower median for the first read and the pipeline.
 
+**If the key depends on another service**, you can [open the session early](../sdk/README.md#opening-a-session-early). In a [separate experiment](../bench/duel/first.md) with a simulated 5 ms wait for the key, the total time through the first GET was 7 ms median with preconnection versus 10 ms with Upstash. Preconnection gave no median improvement when the key was ready immediately.
+
 **For SET with expiry, Upstash led at the median** (6 ms vs 7 ms) **and cf-doredis at p95** (11 ms vs 14 ms). The [benchmark](../bench/duel/README.md#what-was-measured) verified that all 128 SETs took the fast path. This measures time to acknowledgement. A failure before storage confirms the write can lose it. Use [`strict: true`](../README.md#write-durability) consistently when that matters.
 
 **Placement can outweigh the choice of client.** In an earlier [v0.3.0 test from Frankfurt](../bench/duel/results.md#worker-in-frankfurt-fra), the first GET to Virginia took 97 ms median for both. [A Frankfurt object](../bench/duel/regional.md#worker-in-frankfurt-fra) took 7 ms, but it held independent data. We didn't test a Frankfurt Upstash replica. Choose [Upstash read regions](https://upstash.com/docs/redis/features/globaldatabase) if you need that replication.

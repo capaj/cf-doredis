@@ -1,11 +1,12 @@
-import { checkFastWrites, checkPlacement, checkRpc, lanes, regions, samples, trials, type Placement, type Observation, type Region, type Run } from "./cases";
+import { checkFastWrites, checkPlacement, checkRpc, firstTrials, lanes, regions, samples, trials, type Placement, type Observation, type Region, type Run } from "./cases";
+import { summarizeFirst, type FirstRow } from "./first";
 
 const [action = "", target, flag, option] = Bun.argv.slice(2);
 const [, mode = "", slot = ""] = (option ?? "--shared=0").match(/^--(shared|regional)=([0-9])$/) ?? [];
 const regional = mode === "regional";
 const region = target as Region;
 const name = `${regional ? region : "shared"}-${slot}`;
-if (!regions.includes(region) || !["ready", "locate", "seed", "probe", "run", "clean"].includes(action) ||
+if (!regions.includes(region) || !["ready", "locate", "seed", "probe", "run", "clean", "first", "overlap"].includes(action) ||
     flag !== "--bounded" || !mode || !slot) {
   throw new Error("Provide action, region, --bounded and --shared=N or --regional=N for a slot from 0 to 9");
 }
@@ -30,6 +31,11 @@ async function invoke<T extends { region: Region } = { region: Region }>(path: s
   }
   return { ...body, placement };
 }
+async function writeSamples(path: string, header: object, observations: unknown[]) {
+  await Bun.write(path, JSON.stringify(header).slice(0, -1) + ',\n"observations":[\n' +
+    observations.map(o => JSON.stringify(o)).join(",\n") + "\n]}\n");
+}
+
 if (action === "probe") {
   for (const trial of trials) {
     const row = await invoke<Observation>(trial + "/0");
@@ -39,6 +45,33 @@ if (action === "probe") {
       throw new Error("Probe failed");
     }
   }
+} else if (action === "first" || action === "overlap") {
+  if (regional || region !== "us-east-1") throw new Error("Use a shared object in Ashburn");
+  const ready = await invoke("ready");
+  const before = await invoke<Placement>("locate");
+  checkPlacement(before, region, name, ready.placement, false);
+  const cases = firstTrials[action];
+  for (const variant of cases) console.log(await invoke("first/" + variant + "/0"));
+  const started = new Date().toISOString();
+  const observations: FirstRow[] = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: lanes }, async () => {
+    while (next < samples * cases.length) {
+      const n = next++;
+      const i = Math.floor(n / cases.length);
+      const variant = cases[(n + i) % cases.length]!;
+      const row = await invoke<FirstRow>(`first/${variant}/${i}`);
+      if (row.index !== i || row.variant !== variant || row.placement !== ready.placement || row.name !== name) {
+        throw new Error("Unexpected first GET observation");
+      }
+      observations[n] = row;
+    }
+  }));
+  const finished = new Date().toISOString();
+  const location = { before, after: await invoke<Placement>("locate") };
+  const header = { started, finished, lanes, location };
+  console.log(summarizeFirst(action, { ...header, observations }));
+  await writeSamples(`bench/results/duel-${action}.json`, header, observations);
 } else if (action !== "run") {
   console.log(await invoke(action));
 } else {
@@ -81,6 +114,5 @@ if (action === "probe") {
   checkPlacement(location.after, region, name, ready.placement, regional);
   if (missed.length || failed) throw new Error("Incomplete run");
   checkFastWrites(location);
-  await Bun.write(path, JSON.stringify(header).slice(0, -1) + ',\n"observations":[\n' +
-    observations.map(o => JSON.stringify(o)).join(",\n") + "\n]}\n");
+  await writeSamples(path, header, observations);
 }

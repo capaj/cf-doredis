@@ -39,6 +39,47 @@ function fixture() {
 
 const command = (...args: string[]) => args.map(encodeUtf8);
 
+test("preconnect opens one session without sending commands and reuses it for batches", async () => {
+  const {client, control} = fixture();
+  expect(() => client({preconnect: true, maxBatchSize: 0})).toThrow("maxBatchSize");
+  expect(control.opens).toBe(0);
+  {
+    using db = client({preconnect: true});
+    expect(control.opens).toBe(1);
+    expect(db.stats).toEqual({connections: 1, messages: 0, commands: 0});
+    await Bun.sleep(0);
+    expect(control.batches).toBe(0);
+    expect(await Promise.all([db.get("key"), db.incr("key")])).toEqual([null, 1]);
+    expect(await db.get<number>("key")).toBe(1);
+    expect(db.stats).toEqual({connections: 1, messages: 2, commands: 3});
+    expect(control.opens).toBe(1);
+  }
+  expect(control.disposed).toBe(1);
+});
+
+test("unused preconnections release late targets without submitting a batch", async () => {
+  const {client, control} = fixture();
+  const db = client({preconnect: true});
+  db.close();
+  db.close();
+  await Bun.sleep(0);
+  expect(control.batches).toBe(0);
+  expect(control.disposed).toBe(1);
+});
+
+test("a failed preconnection leaves subsequent writes unsent", async () => {
+  let attempts = 0;
+  const execute = async () => { throw new Error("Unreachable"); };
+  using db = Redis.fromBinding({openSession() {
+    attempts++;
+    return Object.assign(Promise.reject(new Error("Unavailable")), {execute});
+  }}, {preconnect: true});
+  await Bun.sleep(0);
+  await expect(db.incr("key")).rejects.toMatchObject({executionUnknown: false});
+  expect(db.stats.messages).toBe(0);
+  expect(attempts).toBe(1);
+});
+
 test("binding sessions open lazily and multiplex auto batches, pipelines and MULTI", async () => {
   const {client, control} = fixture();
   {
@@ -175,14 +216,14 @@ test("closing before the auto batch flushes sends nothing and a closed binding s
   expect(control.opens).toBe(0);
 });
 
-test("calls pipeline through the opening promise and match replies even if they arrive out of order", async () => {
+test.each([false, true])("calls pipeline through a pending session with preconnect=%s and match out-of-order replies", async preconnect => {
   const first = Promise.withResolvers<unknown[]>();
   let calls = 0, disposed = 0;
   const execute = () => ++calls === 1 ? first.promise : Promise.resolve([2]);
   const target = {execute, [Symbol.dispose]() { disposed++ }};
   const delayed = Promise.withResolvers<typeof target>();
   const db = Redis.fromBinding({openSession: () => Object.assign(delayed.promise, {execute})},
-    {enableAutoPipelining: false});
+    {enableAutoPipelining: false, preconnect});
   const pending = db.incr("n");
   expect(await db.incr("n")).toBe(2);
   first.resolve([1]);

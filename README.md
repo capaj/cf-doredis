@@ -248,6 +248,8 @@ On 20 December 2026 we tested [the default fast mode on `main`](bench/duel/fast.
 
 **Two sequential GETs took 9 ms median with cf-doredis and 11 ms with Upstash.** Upstash had a 1 ms median advantage on SET with expiry. All 128 cf-doredis SETs used the fast path, which can [acknowledge a write before storage confirms it](#write-durability).
 
+**Waiting for the key?** On `main`, [`preconnect: true`](sdk/README.md#opening-a-session-early) opens the RPC session during other work. In a [separate Ashburn run](bench/duel/first.md) with a simulated 5 ms wait, the wait and first GET together took 7 ms median with preconnection, 11 ms with the default and 10 ms with Upstash. When the key was ready immediately, Upstash led 5 ms to 6 ms.
+
 #### Earlier two-region tests with confirmed writes
 
 On 19 December 2026 we timed the v0.3.0 `Redis.fromBinding()` RPC client and the Upstash REST SDK inside the same deployed Worker. Each cell shows **p50 / p95 in milliseconds** across 128 pairs. The first GET opens the RPC session. The next GET reads a different key in the same request. Both GETs and SET EX use 256 B values. The eight GETs form one pipeline of 4 KiB values. The three linked GETs look up a session, then a user, then a profile.

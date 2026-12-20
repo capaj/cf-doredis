@@ -21,12 +21,31 @@ async function profile(env: { DATABASE: DurableObjectNamespace<RedisDO> }, sessi
 
 On a hit this sends three commands in two batches through one session. The initial lookup determines the next keys. The two independent lookups share a batch. Pass the same client to helpers. Each used client opens a separate session, even if two clients point at the same database.
 
-- **Billing.** The first flush calls `openSession()` and sends its batch using [promise pipelining](https://developers.cloudflare.com/workers/runtime-apis/rpc/#promise-pipelining). Further batches call the returned `RpcTarget`. [Cloudflare counts the whole session as one Durable Object request](https://developers.cloudflare.com/durable-objects/platform/pricing/#compute-billing). Awaiting dependent batches still incurs separate network trips. Object duration, SQL, alarm invocations, app CPU and logging have their own meters. Keep sessions short, especially around slow origin calls.
+- **Billing.** By default the first flush calls `openSession()` and sends its batch using [promise pipelining](https://developers.cloudflare.com/workers/runtime-apis/rpc/#promise-pipelining). Further batches call the returned `RpcTarget`. [Cloudflare counts the whole session as one Durable Object request](https://developers.cloudflare.com/durable-objects/platform/pricing/#compute-billing). Awaiting dependent batches still incurs separate network trips. Object duration, SQL, alarm invocations, app CPU and logging have their own meters. Keep sessions short, especially around slow origin calls.
 - **Ordering.** Independent batches can be in flight together. Each receives its own ordered replies. Use `pipeline().exec()` for an explicit group and `multi().exec()` for an atomic transaction. Other clients can interleave between batches. Stateful socket commands such as WATCH and SUBSCRIBE require a dedicated WebSocket. A batch accepts 1–1,024 commands, at most 8,192 total arguments and 8 MiB of structured input. The budget counts argument bytes plus eight bytes per command and per argument. Upgrade both ends together when moving from the earlier RESP-based RPC format. The existing 512 KiB transaction queue and 8 MiB reply limits apply.
 - **Lifetime.** Keep the client local to the [Worker execution context](https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/). Await all operations before leaving the `using` scope, including a final `return await db.get(key)`. Alternatively call `db.close()` in `finally`. Closing, a timeout or transport failure ends the binding session. Create a fresh client and stub for future work. Sent mutations can have unknown outcomes. No batch is automatically replayed. Ordinary Redis command errors keep the session usable.
-- **Options.** `Redis.fromBinding(stub, { enableAutoPipelining, maxBatchSize, automaticDeserialization, timeoutMs })` uses the ordinary SDK defaults. `stats.connections` counts opening attempts, `stats.messages` counts submitted batches, and `stats.commands` counts commands including cache coordination. An unused client opens nothing.
+- **Options.** `Redis.fromBinding(stub, { enableAutoPipelining, maxBatchSize, automaticDeserialization, timeoutMs, preconnect })` uses the ordinary SDK defaults. `stats.connections` counts opening attempts, `stats.messages` counts submitted batches, and `stats.commands` counts commands including cache coordination. An unused client opens nothing by default.
 
 For applications using just the two native methods, `using session = await stub.openSession()` exposes `session.rateLimit(...)` and `session.getOrSet(...)` directly. This form explicitly awaits session creation. Direct calls such as `stub.rateLimit(...)` remain available for one-off operations.
+
+### Opening a session early
+
+If you already know the database but need to wait for a key, pass `preconnect: true` **before** starting that work. This option is available in [source builds](../README.md#test-a-local-package) after v0.3.0.
+
+```ts
+async function lookup(
+  env: { DATABASE: DurableObjectNamespace<RedisDO> },
+  resolveProductId: () => Promise<string>,
+) {
+  using db = Redis.fromBinding(env.DATABASE.getByName("shop"), { preconnect: true })
+  const id = await resolveProductId()
+  return await db.get("product:" + id)
+}
+```
+
+The client starts opening one session immediately. It sends no Redis commands until you ask. If the key arrives before the session opens, the GET uses the pending session. The usual batching, timeout and disposal rules still apply. Even an unused preconnection can incur a request and duration charges. Leave it off when the lookup is optional or the key is ready immediately.
+
+In the [Ashburn experiment](../bench/duel/first.md), a simulated 5 ms wait plus the first GET took 7 ms median with preconnection and 11 ms without. With no wait both took 6 ms. If you already have the key, start the GET immediately.
 
 ## SET and INCR
 

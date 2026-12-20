@@ -12,7 +12,8 @@ const env = {...process.env, WRANGLER_SEND_METRICS: "false", WRANGLER_HIDE_BANNE
 const entry = `import { Redis } from "cf-doredis"
 export default {
   async fetch(_request, env) {
-    using db = Redis.fromBinding(env.REDIS.getByName("main"))
+    using db = Redis.fromBinding(env.REDIS.getByName("main"), {preconnect: true})
+    if (db.stats.connections !== 1 || db.stats.messages !== 0) throw new Error("Expected an open RPC session")
     const count = await db.incr("visits")
     return Response.json({count})
   }

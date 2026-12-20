@@ -12,9 +12,18 @@ export const labels: Record<Operation, string> = {
 };
 const order: Operation[] = ["get", "repeat", "get1k", "get4k", "batch", "auto", "set", "chain"];
 
-function percentiles(ms: number[]) {
+export function percentiles(ms: number[]) {
   const sorted = [...ms].sort((a, b) => a - b);
   return [50, 95, 99].map(p => sorted[Math.ceil(p * ms.length / 100) - 1]!);
+}
+
+export function pairedStats(a: number[], b: number[]) {
+  const delta = a.map((v, i) => v - b[i]!);
+  return {
+    embedded: percentiles(a), upstash: percentiles(b), medianDelta: percentiles(delta)[0],
+    wins: delta.filter(d => d < 0).length, ties: delta.filter(d => d === 0).length,
+    losses: delta.filter(d => d > 0).length,
+  };
 }
 
 export function summarize(run: Run, region: Region, regional = false) {
@@ -45,13 +54,7 @@ export function summarize(run: Run, region: Region, regional = false) {
       if (ms === null || !Number.isFinite(ms) || ms < 0) throw new Error("Invalid timing for " + op);
       return ms;
     });
-    const a = times("embedded"), b = times("upstash");
-    const delta = a.map((v, i) => v - b[i]!);
-    return {
-      op, embedded: percentiles(a), upstash: percentiles(b), medianDelta: percentiles(delta)[0],
-      wins: delta.filter(d => d < 0).length, ties: delta.filter(d => d === 0).length,
-      losses: delta.filter(d => d > 0).length,
-    };
+    return { op, ...pairedStats(times("embedded"), times("upstash")) };
   });
   const gets = rows.filter(row => row.trial === "get");
   const totals = (side: "embedded" | "upstash") => gets.map(row => row.ms[side]! + row.repeat![side]!);

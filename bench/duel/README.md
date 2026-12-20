@@ -1,8 +1,8 @@
 # cf-doredis RPC vs Upstash REST from Cloudflare Workers
 
-[Fast writes in Ashburn](fast.md) · [Shared Virginia databases](results.md) · [Regional Durable Objects](regional.md) · [Worker source](app.ts) · [Runner](run.ts)
+[First GET and preconnection](first.md) · [Fast writes in Ashburn](fast.md) · [Shared Virginia databases](results.md) · [Regional Durable Objects](regional.md) · [Worker source](app.ts) · [Runner](run.ts)
 
-Each comparison timed **both SDKs inside the same deployed Worker invocation**. Each run had four concurrent requests, 896 Worker invocations and 128 pairs per operation. The second GET shares a handler with the first.
+Each comparison timed both providers inside the same deployed Worker invocation. The full runs below had four concurrent requests, 896 Worker invocations and 128 pairs per operation. The second GET shares a handler with the first. The [first GET experiments](first.md) separately tested transport overhead and opening a session while waiting for the key.
 
 ## Fast writes in Ashburn
 

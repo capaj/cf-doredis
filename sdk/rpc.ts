@@ -25,6 +25,11 @@ export class RpcTransport extends Transport<Uint8Array[]> {
     return {payload, size: commandBytes(payload)};
   }
 
+  preconnect() {
+    this.abort.signal.throwIfAborted();
+    if (!this.#target && !this.#opening) this.#open();
+  }
+
   close(message = "Redis RPC session closed", cause?: unknown) {
     if (this.abort.signal.aborted) return;
     this.abort.abort(new TransportError(message, false, cause));
