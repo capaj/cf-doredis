@@ -1,4 +1,4 @@
-# Technical validation · 19 December 2026
+# Technical validation · 20 December 2026
 
 **The prototype meets the simple-operation write targets.** In a deployed SQLite Durable Object, GET hits read one row, regular SET and INCR each wrote one row, and reads with a pending TTL scheduled no alarms. On one European path, four sockets sustained about 2,072 commands/s for 46 seconds with 99% reads of 256 B and eight commands per frame. This is a demonstrated operating point. Production capacity, tail latency under saturation, metering at scale and recovery from service failures remain open.
 
@@ -51,6 +51,8 @@ When a live string keeps its exact deadline, including no expiry, [the store](sr
 ## Native rate limits and cache fills
 
 The [binding](src/do.ts), WebSocket and REST paths execute the same [string commands](src/commands/string.ts) against the same keys. Each fixed-window check runs in one synchronous SQLite transaction. Starting a window stores its deadline alongside the counter. Subsequent admissions update only the value. Denials perform no mutation. A ready-value cache insertion also fits in one transaction. See the [API guide](sdk/README.md#native-rate-limits-and-cache-fills) for units and failure behavior.
+
+In the [unconfirmed KV experiment](bench/limiter/README.md) on 20 December, the Ashburn Worker received an admission in 5 ms median versus 14 ms with either confirmed KV or SQL. Adding a normal SQL mutation to the same RPC brought the median back to 14 ms. The prototype can lose an admitted increment on storage failure and leaves its counters outside the Redis keyspace. It is confined to the benchmark.
 
 A lazy fill has two short critical sections. First the object checks SQLite and reserves a miss with a random per-key token. The app supplies the value asynchronously outside the transaction. On commit the object reads the key again, returns a concurrent live value if present and otherwise checks ownership and deadline before inserting. Concurrent binding callers wait for a notification with a timeout. Remote SDK callers repeat the claim with bounded backoff while busy. Writes and explicit deletions invalidate pending claims after the enclosing transaction commits. A rollback preserves ownership. A cache hit or rate denial leaves WATCH clean.
 

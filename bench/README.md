@@ -8,6 +8,8 @@ For **cf-doredis RPC versus Upstash REST from deployed Cloudflare Workers**, sta
 
 The [Ashburn write benchmark](writes/README.md) compares raw SQLite, storage confirmation, SET EX, automatic batching and transactions on the same object. It separately measures HTTP response latency with an awaited or background cache fill.
 
+The [rate-limit experiment](limiter/README.md) compares confirmed SQL and KV with `allowUnconfirmed` on one SQLite-backed object. It measures the decision and the remaining time to confirm storage separately, then checks eight bursts against the same fixed-window policy.
+
 The [same-app benchmark](embedded/README.md) compares two deployed Workers calling one shared cf-doredis object. It isolates the effect of packaging, public REST, direct bindings and moving dependent reads into a single method.
 
 The [D1 read replication benchmark](d1/README.md) compares the local cf-doredis binding with D1 sessions from Ashburn and Frankfurt. [Timing tables](d1/results.md) include the database region, colo and primary or replica status reported for each group of queries.

@@ -1,0 +1,59 @@
+import { expect, test } from "bun:test";
+import { checkWindow, type Counter } from "../bench/limiter/kv";
+import { summary } from "../bench/limiter/summary";
+
+function fixture() {
+  const values = new Map<string, Counter>();
+  const writes: boolean[] = [];
+  return {
+    kv: values, writes,
+    async put(key: string, value: Counter, options: {allowUnconfirmed: boolean}) {
+      values.set(key, value);
+      writes.push(options.allowUnconfirmed);
+    },
+  };
+}
+
+test("unconfirmed decisions share the current fixed window and reject without a write", async () => {
+  const store = fixture();
+  const options = {limit: 5, cost: 2, windowMs: 60_000};
+  const decisions = await Promise.all(Array.from({length: 32}, () => checkWindow(store, "client", options, true)));
+  expect(decisions.filter(d => d.success).map(d => d.remaining)).toEqual([3, 1]);
+  expect(decisions.slice(2).every(d => !d.success && d.remaining === 1)).toBe(true);
+  expect(new Set(decisions.map(d => d.reset)).size).toBe(1);
+  expect(store.writes).toEqual([true, true]);
+  const last = await checkWindow(store, "client", {...options, cost: 1, windowMs: 120_000}, true);
+  expect(last).toEqual({success: true, limit: 5, remaining: 0, reset: decisions[0]!.reset});
+});
+
+test("expired windows reset lazily and invalid costs never reach storage", async () => {
+  const store = fixture();
+  store.kv.set("client", {used: 9, reset: Date.now() - 1});
+  const options = {limit: 2, windowMs: 60_000};
+  const now = Date.now();
+  const result = await checkWindow(store, "client", options, false);
+  expect(result.reset).toBeGreaterThanOrEqual(now + options.windowMs);
+  expect(result.remaining).toBe(1);
+  await expect(checkWindow(store, "client", {...options, cost: 3}, true)).rejects.toThrow(RangeError);
+  expect(store.writes).toEqual([false]);
+});
+
+test("simulated loss of an unconfirmed increment can let another caller use the same allowance", async () => {
+  const store = fixture();
+  const options = {limit: 2, windowMs: 60_000};
+  const confirmed = {used: 1, reset: Date.now() + options.windowMs};
+  store.kv.set("client", confirmed);
+  const grant = () => checkWindow(store, "client", options, true);
+  expect((await grant()).success).toBe(true);
+  expect((await grant()).success).toBe(false);
+  store.kv.set("client", confirmed);
+  expect((await grant()).success).toBe(true);
+});
+
+test("the published limiter table validates the raw samples, placement and burst budgets", async () => {
+  const run = await Bun.file(import.meta.dir + "/../bench/results/limiter.json").json();
+  const doc = await Bun.file(import.meta.dir + "/../bench/limiter/README.md").text();
+  expect(doc).toContain(summary(run));
+  run.checks[0].remaining[0] = 1;
+  expect(() => summary(run)).toThrow();
+});

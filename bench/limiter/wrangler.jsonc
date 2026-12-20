@@ -1,0 +1,12 @@
+{
+  "name": "cf-doredis-limiter-test",
+  "main": "app.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "placement": { "region": "aws:us-east-1" },
+  "durable_objects": { "bindings": [{ "name": "DATABASE", "class_name": "LimiterDB" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LimiterDB"] }]
+}
