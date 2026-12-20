@@ -59,6 +59,9 @@ export default {
         return Response.json(results);
       }
       case "value": return Response.json(await db.getOrSet("value", {v: 1}, cache));
+      case "strict-value": return Response.json(await db.getOrSet("strict-value", {v: 2}, {...cache, strict: true}));
+      case "strict-loader": return Response.json(await db.getOrSet("strict-loader", () => "loaded", {...cache, strict: true}));
+      case "persistent": return Response.json(await db.getOrSet("persistent", () => "keep"));
       case "compete": {
         const winner = await db.getOrSet("race", async () => {
           await stub().getOrSet("race", "newer", cache);
@@ -94,12 +97,15 @@ export default {
         }
         return Response.json(await stub().getOrSet("retry", () => "ok", {...cache, waitTimeoutMs: 0}));
       }
+      case "large-cache":
       case "large": {
         using redis = Redis.fromBinding(db);
         const value = new Uint8Array(8_000_000).fill(0xff);
         value[0] = 0;
-        await redis.set("large", value);
-        const stored = await redis.getBuffer("large");
+        const key = pathname.slice(5);
+        if (key === "large") await redis.set(key, value);
+        else await redis.getOrSet(key, value, {binary: true});
+        const stored = await redis.getBuffer(key);
         if (!stored || stored.length !== value.length || !stored.every((v, i) => v === value[i])) {
           throw new Error("Invalid 8 MB round trip");
         }

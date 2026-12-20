@@ -2,7 +2,17 @@ import { Redis, RedisDO } from "cf-doredis";
 export { RedisDO };
 
 export default {
-  async fetch(_request, env) {
+  async fetch(request, env) {
+    if (new URL(request.url).pathname === "/cache") {
+      using cache = Redis.fromBinding(env.DATABASE.getByName("permanent-cache"));
+      let calls = 0;
+      const value = await cache.getOrSet("no-expiry", () => {
+        calls++;
+        return "kept";
+      });
+      const confirmed = await cache.getOrSet("no-expiry", "ignored", {strict: true});
+      return Response.json({value, confirmed, calls, ttl: await cache.pttl("no-expiry")});
+    }
     using db = Redis.fromBinding(env.DATABASE.getByName("embedded-checks"));
     const bytes = new Uint8Array(8_000_000).fill(255);
     await db.set("large", bytes, {ex: 120});

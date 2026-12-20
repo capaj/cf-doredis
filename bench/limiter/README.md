@@ -2,7 +2,7 @@
 
 The default `rateLimit()` returned an admission in **6 ms median**. With `strict: true`, the median was **22 ms**. Both modes coordinate a fixed window on one Durable Object. Fast mode permits an early response, so a failed pending write can let extra requests through. Choose strict mode for every call against a hard quota.
 
-[Implementation](../../src/limits.ts) · [Worker](app.ts) · [Driver](run.ts) · [Raw samples](../results/limiter-default.json) · [Earlier prototype data](../results/limiter.json)
+[Implementation](../../src/fast-strings.ts) · [Worker](app.ts) · [Driver](run.ts) · [Raw samples](../results/limiter-default.json) · [Earlier prototype data](../results/limiter.json)
 
 ## Results
 
@@ -32,7 +32,7 @@ The driver rotated the trial order and checked the Worker execution header on ev
 
 ## Why the fast path works
 
-The [production limiter](../../src/limits.ts) reads the object's KV storage synchronously and submits a single atomic `storage.put(entries, {allowUnconfirmed: true})` before another request can interleave. It waits for the put promise to handle backpressure. Cloudflare's [asynchronous KV API](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#asynchronous-kv-api) allows the decision to leave before storage confirms persistence. The Worker still awaits the decision before admitting the caller.
+The [production limiter](../../src/fast-strings.ts) reads the object's KV storage synchronously and submits a single atomic `storage.put(entries, {allowUnconfirmed: true})` before another request can interleave. It waits for the put promise to handle backpressure. Cloudflare's [asynchronous KV API](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#asynchronous-kv-api) allows the decision to leave before storage confirms persistence. The Worker still awaits the decision before admitting the caller.
 
 The [direct KV control](kv.ts) isolates that option. Wrapping the unconfirmed write in `transactionSync()`, calling `sync()` before replying or adding a confirmed SQL mutation to the same RPC each removed the latency advantage. The production implementation keeps confirmed transactions for MULTI, WATCH bookkeeping, cache leases on the same key and existing SQL keys. A confirmed write in a shared batch can delay the whole response.
 
@@ -40,7 +40,7 @@ The [direct KV control](kv.ts) isolates that option. Wrapping the unconfirmed wr
 
 In eight separate bursts, the Worker issued 32 concurrent calls to the default `RedisDO.rateLimit()` on a fresh key with an allowance of eight. Each burst admitted exactly eight and denied 24. Successful calls reported each remaining balance from zero through seven once. All replies in each burst shared one deadline and the final synced count was eight.
 
-The production limiter shares the Redis keyspace. GET, PTTL and DEL see the same key in either mode. A new fast window stores a counter and a deadline marker together. Later admissions update the counter alone. Denials perform no writes. The existing alarm reclaims stale records in bounded batches. See [storage details and cost caveats](../../TECHNICAL.md#native-rate-limits-and-cache-fills) and the [local tests](../../test/fast-limits.test.ts).
+The production limiter shares the Redis keyspace. GET, PTTL and DEL see the same key in either mode. A new fast window stores a counter and a deadline marker together. Later admissions update the counter alone. Denials perform no writes. The existing alarm reclaims stale records in bounded batches. See [storage details and cost caveats](../../TECHNICAL.md#native-rate-limits-and-cache-fills) and the [local tests](../../test/fast-strings.test.ts).
 
 The [failure simulation](../../test/limiter-kv.test.ts) restores an earlier confirmed state to show how a lost pending grant can be issued twice. We injected no failures on Cloudflare. The benchmark cannot estimate how often a write might be lost.
 

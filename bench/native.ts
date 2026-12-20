@@ -66,23 +66,29 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
     const burst = await measure<Limit[]>("burst", "24 requests", 0, 0, 8);
     assert.equal(burst.filter(r => r.success).length, 7);
     assert.equal(new Set(burst.map(r => r.reset)).size, 1);
-    assert.deepEqual(await measure("value", "value miss", 2), {v: 1});
+    assert.deepEqual(await measure("value", "value miss", 0, 0, 2), {v: 1});
     assert.deepEqual(await measure("value", "value hit", 0), {v: 1});
-    assert.equal(await measure("compete", "intervening write", 2), "newer");
+    assert.deepEqual(await measure("strict-value", "strict value miss", 2), {v: 2});
+    assert.deepEqual(await measure("strict-value", "strict value hit", 0), {v: 2});
+    assert.equal(await measure("strict-loader", "strict loader miss", 2), "loaded");
+    assert.equal(await measure("persistent", "persistent miss", 0, 0, 1), "keep");
+    assert.equal(await measure("compete", "intervening write", 0, 0, 2), "newer");
     for (const [label, expected] of [["16 concurrent misses", 1], ["16 hits", 0]] as const) {
-      const result = await measure<{calls: number, values: {i: number}[]}>("load", label, expected * 2);
+      const result = await measure<{calls: number, values: {i: number}[]}>("load", label, 0, 0, expected * 2);
       assert.equal(result.calls, expected);
       assert.equal(result.values.length, 16);
       assert.equal(new Set(result.values.map(r => r.i)).size, 1);
       assert.ok(Number.isInteger(result.values[0]!.i));
     }
-    assert.equal(await measure("recover", "loader recovery", 2), "ok");
-    assert.deepEqual(await measure("binary", "binary", 2), [0, 255, 254, 128]);
+    assert.equal(await measure("recover", "loader recovery", 0, 0, 2), "ok");
+    assert.deepEqual(await measure("binary", "binary", 0, 0, 2), [0, 255, 254, 128]);
     if (!Bun.argv.includes("--bounded")) {
       assert.equal(await measure("large", "8 MB RPC round trip", 1), 8_000_000);
+      assert.equal(await measure("large-cache", "8 MB cache round trip", 0, 0, 1), 8_000_000);
+      assert.equal(await ws.del("large-cache"), 1);
     }
     const stats = (messages: number, commands: number) => ({connections: 1, messages, commands});
-    const session = await measure<{quota: Limit}>("session", "mixed SDK session", 5, 0, 2);
+    const session = await measure<{quota: Limit}>("session", "mixed SDK session", 3, 0, 4);
     assert.deepEqual(session, {
       ok: "OK", id: "user", quota: {success: true, remaining: 4, limit: 5, reset: session.quota.reset},
       user: {name: "Ada"}, hits: [{name: "Ada"}, 1], counts: [1, 2], stats: stats(5, 9),
@@ -93,13 +99,20 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
     assert.deepEqual(await measure("session-parallel", "16 in flight", 16), {
       replies: Array.from({length: 16}, (_, i) => i + 1), stats: stats(16, 16),
     });
-    assert.deepEqual(await measure("session-native", "native target", 2, 0, 1), {remaining: 3});
+    assert.deepEqual(await measure("session-native", "native target", 0, 0, 3), {remaining: 3});
     const shared = await Promise.all(Array.from({length: 8}, () => rpc<{ran: boolean, value: string}>("shared")));
     assert.equal(shared.filter(r => r.ran).length, 1);
     assert.equal(new Set(shared.map(r => r.value)).size, 1);
     assert.equal(await rest.get("ip"), 2);
     assert.equal(await ws.get("burst"), 7);
-    assert.deepEqual(await ws.getOrSet("value", () => "unused"), {v: 1});
+    assert.deepEqual(await ws.getOrSet("value", () => "unused", {strict: true}), {v: 1});
+    assert.deepEqual(await rest.getOrSet("value", "ignored", {strict: true}), {v: 1});
+    assert.deepEqual(await rest.getOrSet("strict-value", "ignored"), {v: 2});
+    assert.equal(await ws.pttl("persistent"), -1);
+    assert.deepEqual(await ws.pipeline().getOrSet("p:cache", "fast", {px: 120000})
+      .getOrSet("p:cache", "strict", {strict: true}).get("p:cache").exec(), ["fast", "fast", "fast"]);
+    assert.deepEqual(await rest.multi().getOrSet("tx:cache", "tx").get("tx:cache")
+      .getOrSet("p:cache", "ignored").exec(), ["tx", "tx", "fast"]);
     assert.equal(await rest.getOrSet("retry", () => "unused"), "ok");
     let loads = 0;
     const mixed = await Promise.all([ws, rest].map(client => client.getOrSet("mixed", async () => {
@@ -119,6 +132,16 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
     const watcher = await wire(endpoint, db);
     try {
       const read = async (command: string) => new TextDecoder().decode(await watcher.send(command));
+      assert.equal(await read("WATCH watched-cache"), "+OK\r\n");
+      assert.equal(await read("MULTI"), "+OK\r\n");
+      assert.equal(await read("GET watched-cache"), "+QUEUED\r\n");
+      assert.equal(await rest.getOrSet("watched-cache", "value"), "value");
+      assert.equal(await read("EXEC"), "*-1\r\n");
+      assert.equal(await read("WATCH persistent"), "+OK\r\n");
+      assert.equal(await read("MULTI"), "+OK\r\n");
+      assert.equal(await read("GET persistent"), "+QUEUED\r\n");
+      assert.equal(await ws.getOrSet("persistent", () => "unused"), "keep");
+      assert.equal(await read("EXEC"), "*1\r\n$4\r\nkeep\r\n");
       for (const [limit, expected] of [[5, "*1\r\n$1\r\n5\r\n"], [6, "*-1\r\n"]] as const) {
         assert.equal(await read("WATCH ip"), "+OK\r\n");
         assert.equal(await read("MULTI"), "+OK\r\n");
@@ -128,9 +151,12 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
       }
     } finally { watcher.close() }
     if (!Bun.argv.includes("--bounded")) {
-      await assert.rejects(ws.multi().rateLimit("ip", {...options, limit: 7})
+      await assert.rejects(ws.multi().rateLimit("ip", {...options, limit: 7}).set("persistent", "rollback")
+        .getOrSet("rollback", "rollback")
         .get("large").get("large").exec(), /internal error|exceeds/i);
       assert.equal(await rest.get("ip"), 6);
+      assert.equal(await rest.get("persistent"), "keep");
+      assert.equal(await rest.get("rollback"), null);
     }
     const binary = new Uint8Array([0, 255, 0, 254]);
     assert.deepEqual(await ws.pipeline().rateLimit(binary, options).get(binary).incr(binary)

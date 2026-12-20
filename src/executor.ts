@@ -1,9 +1,8 @@
 import { commandBytes, MAX_BULK_BYTES, MAX_QUEUED_BYTES, MAX_QUEUED_COMMANDS, MAX_RESPONSE_BYTES } from "../sdk/limits.js";
 import { CacheFills } from "./cache.js";
 import { dispatch, internalErrorFor, keysOf, registry, satisfiesArity } from "./commands/index.js";
-import type { ConnState } from "./commands/spec.js";
-import { strictLimit } from "./commands/string.js";
-import type { LimitCheck } from "./limits.js";
+import type { ConnState, Ctx } from "./commands/spec.js";
+import { fastCacheCommand, strictLimit } from "./commands/string.js";
 import { STRING_TOO_LONG } from "./errors.js";
 import { sizeOf } from "./reply.js";
 import type { SqlStorage } from "./schema.js";
@@ -74,9 +73,9 @@ export class Executor {
 
   protected execute(conn: ConnState, name: string, argv: Command, now: number, insideTransaction: boolean): Reply {
     const {store, sql} = this.host;
-    const run = (fastLimit?: LimitCheck) => {
+    const run = (prepared?: Pick<Ctx, "fastLimit" | "fastCache">) => {
       const reply = dispatch({
-        store, sql, now, conn, fastLimit, fills: this.fills, commands: this.commands,
+        store, sql, now, conn, ...prepared, fills: this.fills, commands: this.commands,
         onWrite: (name, args, reply) => this.#onWrite(name, args, reply),
       }, argv);
       if (this.commands.get(name)?.write) this.#onWrite(name, argv, reply);
@@ -89,8 +88,15 @@ export class Executor {
       // transactionSync itself closes the output gate. A single KV put is already atomic.
       if (name === "ratelimit" && argv.length >= 4 && argv.length <= 5 && !strictLimit(argv) &&
           !this.fills.has(argv[1]!) && !this.hasWatchers()) {
-        const check = store.prepareLimit(argv[1]!);
-        if (check) return check.mode === "replaceExpiredSql" ? this.atomically(() => run(check)) : run(check);
+        const fastLimit = store.prepareLimit(argv[1]!);
+        if (fastLimit) return fastLimit.mode === "replaceExpiredSql" ? this.atomically(() => run({fastLimit})) : run({fastLimit});
+      }
+      if (fastCacheCommand(name, argv) && !this.hasWatchers()) {
+        const fastCache = store.prepareCache(argv[1]!);
+        if (fastCache) {
+          const fill = () => run({fastCache});
+          return fastCache.mode === "replaceExpiredSql" ? this.atomically(fill) : this.#withFills(fill);
+        }
       }
       return this.atomically(run);
     } catch (cause) {
@@ -101,9 +107,14 @@ export class Executor {
 
   protected atomically<T>(run: () => T): T {
     if (!this.fills.size) return this.host.atomically(run);
+    return this.#withFills(() => this.host.atomically(run));
+  }
+
+  #withFills<T>(run: () => T): T {
+    if (!this.fills.size) return run();
     let committed = false;
     try {
-      const result = this.host.atomically(run);
+      const result = run();
       committed = true;
       return result;
     } finally {

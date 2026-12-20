@@ -252,6 +252,8 @@ test("validates limits and cache options before invoking code or sending a comma
   await expect(redis.rateLimit("ip", { limit: 1, windowMs: 100, cost: 2 })).rejects.toThrow("cost");
   await expect(redis.rateLimit("ip", { limit: 1, windowMs: 100, strict: "false" as never })).rejects.toThrow("strict");
   const load = () => { throw new Error("Unwanted loader"); };
+  await expect(redis.getOrSet("a", "v", { strict: "true" as never })).rejects.toThrow("strict");
+  await expect(redis.getOrSet("a", load, { strict: 0 as never })).rejects.toThrow("strict");
   await expect(redis.getOrSet("a", load, { ex: 1, px: 1 })).rejects.toThrow("ex and px");
   await expect(redis.getOrSet("a", load, { leaseMs: 60_001 })).rejects.toThrow("leaseMs");
   await expect(redis.getOrSet("a", load, { waitTimeoutMs: -1 })).rejects.toThrow("waitTimeoutMs");

@@ -64,8 +64,17 @@ try {
       reads: [{key: 1}, ["b", "a"], ["a"], -0.75, "9223372036854775807"],
       stats: {connections: 1, messages: 5, commands: 1035},
     });
+    const fill = await fetch(new URL("/cache", checks.url));
+    assert.deepEqual(await fill.json(), {value: "kept", confirmed: "kept", calls: 1, ttl: -1});
   } finally {
     await checks.stop();
+  }
+  const restarted = await startLocalWorker("test/binding-app.ts", {}, config, dir);
+  try {
+    const hit = await fetch(new URL("/cache", restarted.url));
+    assert.deepEqual(await hit.json(), {value: "kept", confirmed: "kept", calls: 0, ttl: -1});
+  } finally {
+    await restarted.stop();
   }
   await visit(1, "Hello from cf-doredis");
   await edit();

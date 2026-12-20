@@ -12,6 +12,8 @@ export type RateLimitResult = { success: boolean; limit: number; remaining: numb
 export type GetOrSetOptions = {
   ex?: number;
   px?: number;
+  /** Wait for durable storage confirmation, including on hits from an earlier fast fill. */
+  strict?: boolean;
   binary?: boolean;
   leaseMs?: number;
   waitTimeoutMs?: number;
@@ -42,11 +44,14 @@ export function rateLimitResult(value: unknown): RateLimitResult {
   return { success: value[0] === 1, limit: value[1], remaining: value[2], reset: value[3] };
 }
 
-export function cacheExpiry({ ex, px }: GetOrSetOptions = {}): (string | number)[] {
+function cacheFlags({ ex, px, strict = false }: GetOrSetOptions) {
+  if (typeof strict !== "boolean") throw new TypeError("strict must be a boolean");
   if (ex !== undefined && px !== undefined) throw new TypeError("Specify only one of ex and px");
-  if (ex !== undefined) return ["EX", duration("ex", ex, 1000)];
-  if (px !== undefined) return ["PX", duration("px", px)];
-  return [];
+  const expiry: (string | number)[] = [];
+  if (ex !== undefined) expiry.push("EX", duration("ex", ex, 1000));
+  if (px !== undefined) expiry.push("PX", duration("px", px));
+  const confirmation = strict ? ["STRICT"] : [];
+  return { confirmation, insert: [...expiry, ...confirmation] };
 }
 
 export function cacheTimeouts({ leaseMs = 10_000, waitTimeoutMs = leaseMs }: GetOrSetOptions = {}) {
@@ -70,7 +75,7 @@ export function rateLimitCall(key: Key, options: RateLimitOptions): Call {
 export function getOrSetCall(key: Key, value: unknown, options: GetOrSetOptions): Call {
   if (typeof value === "function") throw new TypeError("Cache loaders cannot run in pipelines or transactions");
   if (value instanceof Promise) throw new TypeError("Pass a cache loader instead of a promise");
-  return { args: ["GETORSET", key, value, ...cacheExpiry(options)], binary: options.binary === true, map: cacheValue };
+  return { args: ["GETORSET", key, value, ...cacheFlags(options).insert], binary: options.binary === true, map: cacheValue };
 }
 
 function waitOrLoad(ms: number, signal: AbortSignal, loader?: () => unknown) {
@@ -99,7 +104,7 @@ export async function loadCache(
   signal: AbortSignal = new AbortController().signal,
   wait?: (ms: number) => Promise<void>,
 ): Promise<unknown> {
-  const ttl = cacheExpiry(options);
+  const { confirmation, insert } = cacheFlags(options);
   const { leaseMs, waitTimeoutMs } = cacheTimeouts(options);
   const binary = options.binary === true;
   const prefix = ["CACHE.FILL", typeof key === "string" ? key : new Uint8Array(key)];
@@ -107,7 +112,7 @@ export async function loadCache(
   let backoff = 8;
   for (;;) {
     signal.throwIfAborted();
-    const reply = await command([...prefix, "CLAIM", leaseMs], binary);
+    const reply = await command([...prefix, "CLAIM", leaseMs, ...confirmation], binary);
     signal.throwIfAborted();
     if (!Array.isArray(reply) || reply.length !== 2) throw new RedisError("Invalid cache claim reply");
     const [status, payload] = reply;
@@ -134,7 +139,7 @@ export async function loadCache(
       signal.throwIfAborted();
       if (Date.now() - began >= leaseMs) throw new RedisError("Cache loader timed out");
       committing = true;
-      return cacheValue(await command([...prefix, "COMMIT", token, value, ...ttl], binary));
+      return cacheValue(await command([...prefix, "COMMIT", token, value, ...insert], binary));
     } catch (error) {
       if (!signal.aborted && !(committing && error instanceof TransportError && error.executionUnknown)) {
         await command([...prefix, "RELEASE", token], false).catch(() => {});

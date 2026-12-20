@@ -16,7 +16,7 @@ import {
 } from "./schema.js";
 import { GLOB_PATTERN_TOO_LONG, WRONGTYPE, fail } from "./errors.js";
 import { MetaTable, type MetaRow, type Position } from "./meta.js";
-import type { FastLimits, LimitCheck, LimitWrite } from "./limits.js";
+import type { CacheCheck, FastStrings, FastValue, LimitCheck, FastWrite } from "./fast-strings.js";
 import { type KeyType, encodeUtf8 } from "./types.js";
 
 const ABANDONED_CURSOR_AFTER_MS = 60_000;
@@ -187,7 +187,9 @@ const NO_MEMOIZED_EPOCH = Number.NaN;
 
 const KEY_IS_ABSENT = null;
 
-type StoredMeta = MetaRow & { used?: number };
+type StoredMeta = MetaRow & { kv?: FastValue };
+const fastMeta = (kv: FastValue): StoredMeta => ({ type: "string", expire_at: kv.reset, kv });
+const fastBytes = (kv: FastValue) => kv.value ?? encodeUtf8(String(kv.used));
 
 interface KeyPageRow extends MetaRow {
   key: SqlValue | Uint8Array;
@@ -221,7 +223,7 @@ export class Store {
   readonly tiered: boolean = false;
   protected readonly stringColumn: string = "val";
 
-  constructor(sql: SqlStorage, clock: () => number = Date.now, initial?: MetaLayout, readonly limits?: FastLimits) {
+  constructor(sql: SqlStorage, clock: () => number = Date.now, initial?: MetaLayout, readonly fastStrings?: FastStrings) {
     this.sql = sql;
     this.#clock = clock;
     this.meta = new MetaTable(sql, this.initialize(sql, initial));
@@ -238,7 +240,10 @@ export class Store {
   at<T>(time: number, run: () => T): T {
     const previous = this.#commandTime;
     this.#commandTime = time;
-    try { return run() } finally { this.#commandTime = previous }
+    try { return run() } finally {
+      this.#commandTime = previous;
+      if (this.#memoizedRow?.kv?.value) this.#forgetEveryKey();
+    }
   }
 
   rollback(): void {
@@ -272,10 +277,10 @@ export class Store {
   }
 
   transfer(from: Uint8Array, to: Uint8Array, type: Exclude<KeyType, "none">, copy: boolean): void {
-    if (type === "string" && this.limits) {
+    if (type === "string" && this.fastStrings) {
       const source = this.#metaRow(from);
-      if (source?.used !== undefined) {
-        this.putString(to, encodeUtf8(String(source.used)), source.expire_at, "none");
+      if (source?.kv) {
+        this.putString(to, fastBytes(source.kv), source.expire_at, "none");
         if (!copy) this.drop(from);
         return;
       }
@@ -295,41 +300,56 @@ export class Store {
   }
 
   prepareLimit(key: Uint8Array): LimitCheck | undefined {
-    if (!this.limits?.supports(key)) return undefined;
-    const counter = this.limits.get(key);
-    if (counter) return counter.expire_at > this.now() ? { mode: "increment", counter } : { mode: "start" };
+    if (!this.fastStrings?.supports(key)) return undefined;
+    const counter = this.fastStrings.get(key);
+    if (counter) {
+      if (deadlineReached(counter.reset, this.now())) return { mode: "start" };
+      return counter.used === undefined ? undefined : { mode: "increment", counter };
+    }
     const { row } = this.meta.locate(key);
     if (!row) return { mode: "start" };
     if (deadlineReached(row.expire_at, this.now())) return { mode: "replaceExpiredSql" };
     return undefined;
   }
 
+  prepareCache(key: Uint8Array): CacheCheck | undefined {
+    if (!this.fastStrings?.supports(key)) return undefined;
+    const kv = this.fastStrings.get(key);
+    if (kv) return deadlineReached(kv.reset, this.now()) ? { mode: "start" } : { mode: "hit", value: fastBytes(kv) };
+    const row = this.meta.byKey<MetaRow & {val: SqlValue}>("SELECT type, expire_at, val FROM meta", key).toArray()[0];
+    if (!row) return { mode: "start" };
+    if (deadlineReached(row.expire_at, this.now())) return { mode: "replaceExpiredSql" };
+    if (row.type !== "string") return undefined;
+    return { mode: "hit", value: asBytes(row.val) };
+  }
+
   liveString(key: Uint8Array): (StoredMeta & { val: SqlValue | Uint8Array }) | undefined {
     const row = this.liveRow<{ val: SqlValue }>(key, this.stringColumn + " AS val");
     if (row) return row;
-    const counter = this.limits?.get(key);
-    if (!counter) return undefined;
-    this.#remember(key, counter);
-    if (counter.expire_at <= this.now()) return undefined;
-    return { ...counter, val: encodeUtf8(String(counter.used)) };
+    const kv = this.fastStrings?.get(key);
+    if (!kv) return undefined;
+    const meta = fastMeta(kv);
+    this.#remember(key, meta);
+    if (deadlineReached(kv.reset, this.now())) return undefined;
+    return { ...meta, val: fastBytes(kv) };
   }
 
-  putLimit(key: Uint8Array, used: number, reset: number, mode: LimitWrite) {
+  putFastString(key: Uint8Array, kv: FastValue, mode: FastWrite) {
     if (mode === "replaceExpiredSql") this.drop(key);
-    this.limits!.put(key, used, reset, mode);
-    this.#remember(key, { type: "string", expire_at: reset, used });
-    if (mode === "start" || mode === "replaceExpiredSql") this.#schedule(reset, mode === "start");
+    this.fastStrings!.put(key, kv, mode);
+    this.#remember(key, fastMeta(kv));
+    if (mode === "start" || mode === "replaceExpiredSql") this.#schedule(kv.reset, mode === "start");
   }
 
   stringLength(key: Uint8Array): number {
-    const used = this.limits && this.#metaRow(key)?.used;
-    if (used !== undefined) return String(used).length;
+    const kv = this.fastStrings && this.#metaRow(key)?.kv;
+    if (kv) return fastBytes(kv).length;
     return this.meta.byKey<CountRow>(`SELECT length(${this.stringColumn}) AS n FROM meta`, key).one().n;
   }
 
   updateString(key: Uint8Array, value: Uint8Array): void {
-    const row = this.limits && this.#metaRow(key);
-    if (row?.used !== undefined) return this.putString(key, value, row.expire_at, "string");
+    const row = this.fastStrings && this.#metaRow(key);
+    if (row?.kv) return this.putString(key, value, row.expire_at, "string");
     this.meta.byKey("UPDATE meta SET val = ?", key, value);
   }
 
@@ -340,8 +360,8 @@ export class Store {
 
   putString(key: Uint8Array, value: Uint8Array, deadline: number | null, previous: KeyType): void {
     const row = previous === "string" ? this.#metaRow(key) : undefined;
-    if (row?.used !== undefined) {
-      this.limits!.remove(key, row.expire_at!);
+    if (row?.kv) {
+      this.fastStrings!.remove(key, row.expire_at);
     } else if (row?.expire_at === deadline) {
       this.meta.replaceValue(key, this.#position(key), value);
       return;
@@ -445,8 +465,8 @@ export class Store {
       this.#purge(key, type, row);
       return true;
     }
-    if (row?.used !== undefined) {
-      this.putString(key, encodeUtf8(String(row.used)), atMs, "string");
+    if (row?.kv) {
+      this.putString(key, fastBytes(row.kv), atMs, "string");
       return true;
     }
     this.meta.byKey("UPDATE meta SET expire_at = ?", key, atMs);
@@ -480,7 +500,7 @@ export class Store {
         `SELECT MIN(expire_at) AS at FROM ${TABLE_META} WHERE expire_at IS NOT NULL`,
       )
       .one().at;
-    const next = this.limits?.nextExpiry() ?? null;
+    const next = this.fastStrings?.nextExpiry() ?? null;
     return at === null ? next : Math.min(at, next ?? at);
   }
 
@@ -495,7 +515,7 @@ export class Store {
       expired.push({ key: asBytes(key as SqlValue), type: type as string });
     }
     for (const row of expired) this.#purge(row.key, row.type);
-    return expired.length + (this.limits?.sweep(nowMs, limit - expired.length) ?? 0);
+    return expired.length + (this.fastStrings?.sweep(nowMs, limit - expired.length) ?? 0);
   }
 
   scan(
@@ -529,7 +549,7 @@ export class Store {
       examinedLast = row.position ?? key;
 
       if (deadlineReached(row.expire_at, nowMs)) {
-        if (!this.limits?.isCursor(row.position)) expired.push({ key, type: row.type });
+        if (!this.fastStrings?.isCursor(row.position)) expired.push({ key, type: row.type });
       } else if (
         (type === undefined || row.type === type) &&
         (pattern === null || matchGlob(pattern, key))
@@ -553,7 +573,7 @@ export class Store {
 
   flush(): void {
     this.#forgetEveryKey();
-    this.limits?.clear();
+    this.fastStrings?.clear();
     this.sql.exec(`DELETE FROM ${TABLE_META}`);
     for (const table of DATA_TABLES) {
       if (this.tiered || table !== TABLE_STRING) this.sql.exec(`DELETE FROM ${table}`);
@@ -561,9 +581,9 @@ export class Store {
     this.sql.exec(`DELETE FROM ${TABLE_SCAN_CURSOR}`);
   }
 
-  *liveLimits() {
-    if (!this.limits) return;
-    for (const row of this.limits.entries()) if (row.expire_at > this.now()) yield row;
+  *liveFastStrings() {
+    if (!this.fastStrings) return;
+    for (const row of this.fastStrings.entries()) if (!deadlineReached(row.expire_at, this.now())) yield row;
   }
 
   dbsize(): number {
@@ -573,7 +593,7 @@ export class Store {
         this.now(),
       )
       .one().n;
-    for (const _ of this.liveLimits()) count++;
+    for (const _ of this.liveFastStrings()) count++;
     return count;
   }
 
@@ -586,6 +606,7 @@ export class Store {
 
   #forgetEveryKey(): void {
     this.#memoizedKey = null;
+    this.#memoizedRow = KEY_IS_ABSENT;
     this.#memoizedAt = NO_MEMOIZED_EPOCH;
   }
 
@@ -595,14 +616,15 @@ export class Store {
     }
 
     const { row, position } = this.meta.locate(key);
-    const found = row ?? this.limits?.get(key);
-    this.#remember(key, found ?? KEY_IS_ABSENT, nowMs, position);
-    return found;
+    const kv = !row && this.fastStrings?.get(key);
+    const found = kv ? fastMeta(kv) : row;
+    this.#remember(key, found, nowMs, position);
+    return found ?? undefined;
   }
 
   #purge(key: Uint8Array, type: string, row?: StoredMeta): void {
     this.#remember(key, KEY_IS_ABSENT);
-    if (row?.used !== undefined) return this.limits!.remove(key, row.expire_at!);
+    if (row?.kv) return this.fastStrings!.remove(key, row.expire_at);
     this.meta.byKey("DELETE FROM meta", key);
 
     if (!this.tiered && type === "string") return;
@@ -620,7 +642,7 @@ export class Store {
   }
 
   #keyPage(after: Uint8Array | string | null, limit: number): KeyPageRow[] {
-    if (this.limits?.isCursor(after)) return Array.from(this.limits.entries(after, limit));
+    if (this.fastStrings?.isCursor(after)) return Array.from(this.fastStrings.entries(after, limit));
     const order = this.meta.integer ? "id" : "key";
     const position = this.meta.integer ? ", CAST(id AS TEXT) AS position" : "";
     const where = after === null ? "" : ` WHERE ${order} > ?`;
@@ -631,8 +653,8 @@ export class Store {
         limit,
       )
       .toArray();
-    if (this.limits && rows.length < limit) {
-      for (const row of this.limits.entries(undefined, limit - rows.length)) rows.push(row);
+    if (this.fastStrings && rows.length < limit) {
+      for (const row of this.fastStrings.entries(undefined, limit - rows.length)) rows.push(row);
     }
     return rows;
   }

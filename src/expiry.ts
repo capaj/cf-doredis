@@ -29,7 +29,7 @@ export class Expiry {
     const next = this.store.takeExpiry();
     const recovery = this.#recovery;
     this.#recovery = null;
-    const pending = this.store.limits?.drain();
+    const pending = this.store.fastStrings?.drain();
     const at = next === null ? recovery : Math.min(next, recovery ?? next);
     const alarm = this.#arm(at, unconfirmed && recovery === null);
     if (pending) return Promise.all([pending, alarm]).then(() => {});

@@ -60,10 +60,11 @@ export const checkStringSize = (key: Uint8Array, length: number): void => {
   if (key.length + length > MAX_ROW_PAYLOAD_BYTES) fail(error("ERR key and value exceed SQLite row limit"));
 };
 
-const readString = (ctx: Ctx, key: Uint8Array): Uint8Array | null => {
+const readString = (ctx: Ctx, key: Uint8Array, confirm = false): Uint8Array | null => {
   const row = ctx.store.liveString(key);
   if (!row) return null;
   if (row.type !== "string") fail(WRONGTYPE);
+  if (confirm && row.kv) ctx.store.fastStrings!.confirmOnFlush();
   return row.val === null ? null : asBytes(row.val);
 };
 
@@ -429,16 +430,17 @@ const rateLimit: CommandSpec["handler"] = (ctx, argv) => {
   const row = ctx.fastLimit === undefined ? ctx.store.liveString(key) : undefined;
   if (row && row.type !== "string") return WRONGTYPE;
   if (row && row.expire_at === null) return error("ERR rate limit counter requires a TTL");
-  const used = ctx.fastLimit?.counter?.used ?? row?.used ?? (row ? Number(argI64(asBytes(row.val))) : 0);
+  const used = ctx.fastLimit?.counter?.used ?? row?.kv?.used ?? (row ? Number(argI64(asBytes(row.val))) : 0);
   if (!Number.isSafeInteger(used) || used < 0) return error("ERR invalid rate limit counter");
-  const reset = ctx.fastLimit?.counter?.expire_at ?? row?.expire_at ?? (ctx.now + windowMs);
+  const reset = ctx.fastLimit?.counter?.reset ?? row?.expire_at ?? (ctx.now + windowMs);
   const remaining = Math.max(0, limit - used);
   const allowed = cost <= remaining;
   if (allowed && ctx.fastLimit) {
-    ctx.store.putLimit(key, used + cost, reset, ctx.fastLimit.mode);
-  } else if (row?.used !== undefined) {
-    if (allowed) ctx.store.putLimit(key, used + cost, reset, "confirm");
-    else ctx.store.limits!.confirmOnFlush();
+    ctx.store.putFastString(key, {used: used + cost, reset}, ctx.fastLimit.mode);
+  } else if (row?.kv?.used !== undefined && allowed) {
+    ctx.store.putFastString(key, {used: used + cost, reset}, "confirm");
+  } else if (row?.kv && !allowed) {
+    ctx.store.fastStrings!.confirmOnFlush();
   } else if (allowed) {
     const value = ascii(String(used + cost));
     if (row) editInPlace(ctx, key, value);
@@ -447,21 +449,43 @@ const rateLimit: CommandSpec["handler"] = (ctx, argv) => {
   return array([integer(allowed ? 1 : 0), integer(limit), integer(allowed ? remaining - cost : remaining), integer(reset)]);
 };
 
+export function fastCacheCommand(name: string, argv: Command) {
+  if (name === "getorset") return argv.length === 3 || argv.length === 5;
+  if (name !== "cache.fill" || !argv[2] || argv[2].length > 6) return false;
+  const action = upper(argv[2]);
+  return (action === "CLAIM" && argv.length === 4) ||
+    (action === "COMMIT" && (argv.length === 5 || argv.length === 7));
+}
+
+function cacheRead(ctx: Ctx, key: Uint8Array) {
+  if (ctx.fastCache) return ctx.fastCache.mode === "hit" ? ctx.fastCache.value : null;
+  return readString(ctx, key, true);
+}
+
 const cacheInsert = (ctx: Ctx, argv: Command, token?: Uint8Array): Reply => {
   const key = argv[1]!;
   const from = token ? 4 : 2;
   const value = argv[from]!;
+  const tail = argv.length - from - 1;
+  const strict = tail === 1 || tail === 3;
+  if (strict && upper(argv[argv.length - 1]!) !== "STRICT") return SYNTAX;
+  if (tail > 3) return SYNTAX;
   let deadline = null;
-  if (argv.length !== from + 1) {
-    if (argv.length !== from + 3) return SYNTAX;
-    const opts = parseStringOptions(argv, from + 1, "set");
+  if (tail >= 2) {
+    const opts = parseStringOptions(strict ? argv.slice(0, -1) : argv, from + 1, "set");
     if (opts.unit !== "EX" && opts.unit !== "PX") return SYNTAX;
     deadline = absoluteDeadline(opts, "getorset", ctx.now);
   }
-  const current = readString(ctx, key);
+  const current = cacheRead(ctx, key);
   if (current !== null) return array([integer(0), bulk(current)]);
   if (token && !ctx.fills?.owns(key, token, ctx.now)) return error("ERR cache fill lease lost");
-  becomeString(ctx, key, value, "discard", deadline);
+  if (ctx.fastCache && ctx.fastCache.mode !== "hit") {
+    checkStringSize(key, value.length);
+    const bytes = value.byteLength === value.buffer.byteLength ? value : new Uint8Array(value);
+    ctx.store.putFastString(key, {value: bytes, reset: deadline}, ctx.fastCache.mode);
+  } else {
+    becomeString(ctx, key, value, "discard", deadline);
+  }
   return array([integer(1), bulk(value)]);
 };
 
@@ -470,14 +494,14 @@ const cacheFill: CommandSpec["handler"] = (ctx, argv) => {
   const action = upper(argv[2]!);
   if (!ctx.fills || ctx.store.tiered) return error("ERR cache fills require local sessions");
   if (action === "COMMIT" && argv.length >= 5) return cacheInsert(ctx, argv, argv[3]!);
-  if (argv.length !== 4) return SYNTAX;
   if (action === "CLAIM") {
+    if (argv.length !== 4 && !(argv.length === 5 && upper(argv[4]!) === "STRICT")) return SYNTAX;
     const ms = positiveInt(argv[3]!, 60_000);
-    const current = readString(ctx, key);
+    const current = cacheRead(ctx, key);
     if (current !== null) return array([integer(0), bulk(current)]);
     return ctx.fills.claim(key, ctx.now, ms);
   }
-  if (action === "RELEASE") {
+  if (action === "RELEASE" && argv.length === 4) {
     if (!ctx.fills.owns(key, argv[3]!, ctx.now)) return integer(0);
     ctx.fills.invalidate([key]);
     return integer(1);

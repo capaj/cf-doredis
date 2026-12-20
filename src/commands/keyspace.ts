@@ -93,7 +93,7 @@ function* liveKeys(ctx: Ctx) {
     .raw()) {
     yield asBytes(key as SqlValue);
   }
-  for (const row of ctx.store.liveLimits()) yield row.key;
+  for (const row of ctx.store.liveFastStrings()) yield row.key;
 }
 
 const keys: CommandSpec["handler"] = (ctx, argv) => {
@@ -147,11 +147,11 @@ const randomkey: CommandSpec["handler"] = (ctx) => {
     .toArray()[0];
   let chosen = row && asBytes(row.key);
   let count: number | undefined;
-  for (const counter of ctx.store.liveLimits()) {
+  for (const entry of ctx.store.liveFastStrings()) {
     count ??= row ? ctx.sql.exec<{ n: number }>(
       `SELECT COUNT(*) AS n FROM ${TABLE_META} WHERE expire_at IS NULL OR expire_at > ?`, ctx.now,
     ).one().n : 0;
-    if (Math.random() * ++count < 1) chosen = counter.key;
+    if (Math.random() * ++count < 1) chosen = entry.key;
   }
   return chosen === undefined ? NULL : bulk(chosen);
 };

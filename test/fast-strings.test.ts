@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { rateLimitArgs } from "../sdk/native";
+import { getOrSetCall, loadCache, rateLimitArgs } from "../sdk/native";
 import { Executor } from "../src/executor";
 import { Expiry, GC_BATCH } from "../src/expiry";
-import { FastLimits } from "../src/limits";
+import { FastStrings } from "../src/fast-strings";
 import { Meter } from "../src/meter";
 import { Store } from "../src/store";
-import { array, bulk, encodeUtf8, integer, type Reply } from "../src/types";
+import { array, bulk, decodeUtf8, encodeUtf8, integer, type Reply } from "../src/types";
 import { FakeSqlStorage } from "./sqlite-adapter";
 
 class Storage {
@@ -50,7 +50,7 @@ class Storage {
 async function start(storage = new Storage()) {
   const meter = new Meter();
   const { sql } = storage;
-  const store = new Store(sql, Date.now, "integer", new FastLimits(storage, meter));
+  const store = new Store(sql, Date.now, "integer", new FastStrings(storage, meter));
   const expiry = new Expiry(store, storage);
   const executor = new Executor({sql, store, atomically: fn => storage.atomic(fn)});
   await expiry.load();
@@ -187,4 +187,127 @@ test("failed puts reach the caller and large keys use confirmed SQLite", async (
   expect(storage.values.size).toBe(0);
   storage.reject = true;
   await expect(run(2, "RATELIMIT", "k", "3", "1000")).rejects.toThrow("storage backpressure");
+});
+
+test("ready values and loader claims and commits send strict only when requested", async () => {
+  expect(getOrSetCall("k", "STRICT", {}).args).toEqual(["GETORSET", "k", "STRICT"]);
+  expect(getOrSetCall("k", "", {ex: 3, strict: true}).args).toEqual(["GETORSET", "k", "", "EX", 3, "STRICT"]);
+  const token = crypto.randomUUID();
+  for (const strict of [false, true]) {
+    const commands: (readonly unknown[])[] = [];
+    const result = await loadCache("page", () => "v", {strict, leaseMs: 2000, px: 50}, async args => {
+      commands.push(args);
+      return args[2] === "CLAIM" ? [1, token] : [1, "v"];
+    });
+    const suffix = strict ? ["STRICT"] : [];
+    expect(result).toBe("v");
+    expect(commands).toEqual([
+      ["CACHE.FILL", "page", "CLAIM", 2000, ...suffix],
+      ["CACHE.FILL", "page", "COMMIT", token, "v", "PX", 50, ...suffix],
+    ]);
+  }
+});
+
+test("strict hits wait for pending writes without replacing content or changing TTL", async () => {
+  const {storage, meter, run} = await start();
+  expect(await run(1, "GETORSET", "page", "STRICT", "PX", "100")).toEqual(array([integer(1), bulk("STRICT")]));
+  const hit = array([integer(0), bulk("STRICT")]);
+  expect(await run(2, "GETORSET", "page", "other")).toEqual(hit);
+  expect(storage.transactions).toBe(0);
+  expect(storage.alarmModes).toEqual([true]);
+  expect(storage.syncs).toBe(0);
+  expect(await run(3, "GETORSET", "page", "other", "EX", "9", "strict")).toEqual(hit);
+  expect(await run(4, "CACHE.FILL", "page", "CLAIM", "30", "STRICT")).toEqual(hit);
+  expect(storage.syncs).toBe(2);
+  expect(await run(5, "PTTL", "page")).toEqual(integer(96));
+  expect(meter.kvWrites).toBe(2);
+  expect(await run(101, "GETORSET", "page", "new", "STRICT")).toEqual(array([integer(1), bulk("new")]));
+  expect(storage.values.size).toBe(0);
+  expect(await run(102, "GETORSET", "page", "older")).toEqual(array([integer(0), bulk("new")]));
+  expect(await run(102, "PTTL", "page")).toEqual(integer(-1));
+});
+
+test("default loader commits wake waiters and concurrent ready values invalidate the lease", async () => {
+  const {run, executor, storage} = await start();
+  const claim = async (key: string) => {
+    const r = await run(1, "CACHE.FILL", key, "CLAIM", "500");
+    if (r.kind !== "array" || r.value[1]?.kind !== "bulk") throw new Error("Missing claim token");
+    return decodeUtf8(r.value[1].value);
+  };
+  const token = await claim("page");
+  const wake = executor.fills.wait(encodeUtf8("page"), 500);
+  expect(await run(3, "CACHE.FILL", "page", "COMMIT", token, "", "EX", "5")).toEqual(array([integer(1), bulk("")]));
+  expect(executor.fills.size).toBe(0);
+  expect(storage.transactions).toBe(0);
+  await wake;
+  expect(await run(4, "CACHE.FILL", "page", "CLAIM", "500")).toEqual(array([integer(0), bulk("")]));
+  const lost = await claim("race");
+  await run(5, "GETORSET", "race", "new", "PX", "10");
+  expect(executor.fills.size).toBe(0);
+  expect(await run(6, "CACHE.FILL", "race", "COMMIT", lost, "old", "STRICT")).toEqual(array([integer(0), bulk("new")]));
+  expect(storage.syncs).toBe(1);
+  expect((await run(16, "CACHE.FILL", "race", "COMMIT", lost, "old")).kind).toBe("error");
+});
+
+test("persistent cache entries survive restarts with no alarms and stale markers cannot remove a new fill", async () => {
+  const {storage, run} = await start();
+  await run(1, "GETORSET", "a", "permanent");
+  expect(storage.values.size).toBe(1);
+  expect(storage.alarmModes).toEqual([]);
+  const restarted = await start(storage);
+  expect(await restarted.run(2, "GET", "a")).toEqual(bulk("permanent"));
+  expect(await restarted.run(2, "PTTL", "a")).toEqual(integer(-1));
+  await restarted.run(3, "GETORSET", "b", "old", "PX", "1");
+  await restarted.run(4, "GETORSET", "b", "new");
+  expect(await restarted.fire(1000)).toBe(1);
+  expect(storage.alarm).toBeNull();
+  const fresh = await start(storage);
+  expect(await fresh.run(1001, "DBSIZE")).toEqual(integer(2));
+  expect(await fresh.run(1002, "GET", "b")).toEqual(bulk("new"));
+  await fresh.run(1003, "FLUSHDB");
+  expect(storage.values.size).toBe(0);
+});
+
+test("fast fills respect existing strings, collections and counters in one keyspace", async () => {
+  const {storage, run} = await start();
+  await run(1, "SET", "k", "old", "PX", "50");
+  expect(await run(2, "GETORSET", "k", "v")).toEqual(array([integer(0), bulk("old")]));
+  await run(2, "HSET", "h", "x", "1");
+  expect((await run(3, "GETORSET", "h", "v")).kind).toBe("error");
+  expect(storage.values.size).toBe(0);
+  await run(51, "GETORSET", "k", "xyz", "PX", "200");
+  expect(storage.values.size).toBe(2);
+  expect(await run(52, "COPY", "k", "copy")).toEqual(integer(1));
+  expect(await run(52, "GET", "copy")).toEqual(bulk("xyz"));
+  expect(await run(52, "APPEND", "k", "!")).toEqual(integer(4));
+  expect(await run(53, "GET", "k")).toEqual(bulk("xyz!"));
+  expect(await run(53, "PTTL", "k")).toEqual(integer(198));
+  expect(storage.values.size).toBe(0);
+  await run(54, "GETORSET", "q", "2", "PX", "100");
+  expect(await run(55, "RATELIMIT", "q", "3", "100")).toEqual(result(1, 3, 0, 154));
+  await run(56, "RATELIMIT", "ip", "3", "100");
+  expect(await run(57, "GETORSET", "ip", "invalid")).toEqual(array([integer(0), bulk("1")]));
+  expect(await run(58, "GET", "q")).toEqual(bulk("3"));
+});
+
+test("transactions, invalid flags, sliced byte views and rejected writes preserve cache boundaries", async () => {
+  const {storage, run, executor, expiry} = await start();
+  for (const args of [["GETORSET", "k", "v", "EX", "1", "BAD"], ["GETORSET", "k", "v", "STRICT", "STRICT"],
+    ["CACHE.FILL", "k", "CLAIM", "3", "BAD"], ["CACHE.FILL", "k", "COMMIT", "abc", "value", "BAD"]]) {
+    expect((await run(1, ...args)).kind).toBe("error");
+  }
+  expect(storage.values.size).toBe(0);
+  expect(executor.fills.size).toBe(0);
+  const bytes = new Uint8Array([99, 0, 255, 1, 99]);
+  const fill = [encodeUtf8("GETORSET"), encodeUtf8("b"), bytes.subarray(1, 4)];
+  executor.request([fill], 2, false);
+  await expiry.flush();
+  const stored = [...storage.values.values()][0] as {value: Uint8Array};
+  expect(stored.value.buffer.byteLength).toBe(3);
+  expect(await run(3, "GET", "b")).toEqual(bulk(bytes.subarray(1, 4)));
+  const multi = executor.request([["GETORSET", "sql", "v"], ["GET", "sql"]].map(a => a.map(encodeUtf8)), 4, true);
+  expect(multi).toEqual(array([array([integer(1), bulk("v")]), bulk("v")]));
+  expect(storage.values.size).toBe(1);
+  storage.reject = true;
+  await expect(run(5, "GETORSET", "fail", "v")).rejects.toThrow("storage backpressure");
 });

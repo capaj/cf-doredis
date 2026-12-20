@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { checkWindow, type Counter } from "../bench/limiter/kv";
-import { summary } from "../bench/limiter/summary";
+import { cacheSummary, summary } from "../bench/limiter/summary";
 
 function fixture() {
   const values = new Map<string, Counter>();
@@ -56,4 +56,15 @@ test("the published limiter table validates the raw samples, placement and burst
   expect(doc).toContain(summary(run));
   run.checks[0].remaining[0] = 1;
   expect(() => summary(run)).toThrow();
+});
+
+test("the published getOrSet table checks placement, loader calls and stable hit deadlines", async () => {
+  const run = await Bun.file(import.meta.dir + "/../bench/results/cache-default.json").json();
+  const doc = await Bun.file(import.meta.dir + "/../bench/limiter/cache.md").text();
+  expect(doc).toContain(cacheSummary(run));
+  run.observations[0].hit.calls = 1;
+  expect(() => cacheSummary(run)).toThrow();
+  run.observations[0].hit.calls = 0;
+  run.observations[0].hitStrict.reset++;
+  expect(() => cacheSummary(run)).toThrow();
 });

@@ -1,9 +1,10 @@
 import { strict as assert } from "node:assert";
-import { bursts, concurrency, quota, rounds, trials, type Burst, type Row } from "./cases";
+import { bursts, cacheTrials, concurrency, quota, rounds, trials, type Burst, type CacheRow, type Row } from "./cases";
+import { cacheSummary } from "./summary";
 
 const [action, slot, flag] = Bun.argv.slice(2);
-if ((action !== "locate" && action !== "run") || !slot?.match(/^\d$/) || flag !== "--bounded") {
-  throw new Error("Usage: bun bench/limiter/run.ts <locate|run> <slot 0..9> --bounded");
+if ((action !== "locate" && action !== "run" && action !== "cache") || !slot?.match(/^\d$/) || flag !== "--bounded") {
+  throw new Error("Usage: bun bench/limiter/run.ts <locate|run|cache> <slot 0..9> --bounded");
 }
 const dir = ".bench/limiter/";
 const origin = (await Bun.file(dir + "origin").text()).trim();
@@ -18,7 +19,7 @@ async function call<T>(path: string, index = 0) {
   });
   assert(response.ok, path + " HTTP " + response.status);
   const placement = response.headers.get("cf-placement");
-  assert(placement?.match(/^(local|remote)-IAD$/), "Worker placement " + placement);
+  assert(placement && /^(local|remote)-IAD$/.test(placement), "Worker placement " + placement);
   return { placement, data: await response.json() as T };
 }
 type Codes = { trace: string; cf: string };
@@ -27,12 +28,36 @@ async function locate() {
   return { placement, ...data };
 }
 
+function record(path: string, header: object, observations: unknown[]) {
+  return Bun.write(path, JSON.stringify(header).slice(0, -1) + ',\n"observations":[\n' +
+    observations.map(row => JSON.stringify(row)).join(",\n") + "\n]}\n");
+}
+
 const before = await locate();
 console.log(before);
 if (action === "locate") process.exit(0);
 assert.deepEqual(before.worker, { trace: "IAD", cf: "IAD" });
 assert.deepEqual(before.object, before.worker);
 assert.equal(before.name, "limiter-" + slot);
+if (action === "cache") {
+  const warmup = await call<CacheRow>("cache");
+  assert.equal(warmup.placement, before.placement);
+  const started = new Date().toISOString();
+  const observations: CacheRow[] = [];
+  for (let i = 1; i <= rounds; i++) {
+    const {placement, data} = await call<CacheRow>("cache", i);
+    assert.equal(placement, before.placement);
+    for (const trial of cacheTrials) {
+      if (trial.startsWith("hit")) assert.equal(data[trial].reset, warmup.data[trial].reset);
+    }
+    observations.push(data);
+  }
+  const finished = new Date().toISOString();
+  const header = {started, finished, before, after: await locate()};
+  console.log(cacheSummary({...header, observations}));
+  await record(dir + "cache.json", header, observations);
+  process.exit(0);
+}
 const warmup = await call<Row>("round");
 assert.equal(warmup.placement, before.placement);
 const started = new Date();
@@ -63,6 +88,5 @@ const after = await locate();
 assert.deepEqual(after, before);
 const path = dir + "results.json";
 const header = { started, finished, before, after, checks };
-await Bun.write(path, JSON.stringify(header).slice(0, -1) + ',\n"observations":[\n' +
-  observations.map(row => JSON.stringify(row)).join(",\n") + "\n]}\n");
+await record(path, header, observations);
 console.log({ started, finished, path });

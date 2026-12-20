@@ -54,12 +54,22 @@ The fast path uses the SQLite-backed object's KV API. Existing SQL counters reta
 
 The counter is a Redis string with a TTL. `GET`, `PTTL` and `DEL` inspect and reset it. A live key of the wrong type, a persistent key, or an invalid counter produces an error. Both `rateLimit` and the ready-value form of `getOrSet` support automatic batching, pipelines and transactions.
 
-**Ready values.** `await redis.getOrSet("page", { title: "Greenhouse" }, { px: 5000 })` returns the existing value or inserts and returns the supplied value atomically. Use either `ex` (seconds) or `px` (milliseconds). Omitting both makes a new value persistent. Hits preserve the original TTL, including for empty strings, zero, false and serialized null. Values follow the same serialization rules as SET and GET. For byte values pass `{ binary: true }` and use a WebSocket or binding for binary inputs. JSON-looking strings may decode as other types. Use one value shape per key.
+**Cache durability.** Both forms of `getOrSet()` default to `strict: false`. A successful fast fill is visible to subsequent calls on the live object while storage confirmation may still be pending. A failure during that interval can lose the entry. Use a loader that can safely run again. Set `strict: true` to wait for confirmation on a miss or on a hit that finds a fast value. A strict hit keeps the original value and deadline.
+
+```ts
+await redis.getOrSet("catalog", loadCatalog, { ex: 300 })
+await redis.getOrSet("report", loadReport, { ex: 60, strict: true })
+await redis.getOrSet("page", { title: "Greenhouse" }, { px: 5000, strict: true })
+```
+
+Default fills use the same SQLite-backed object's KV API and share the ordinary Redis keyspace. MULTI, registered WATCH clients, keys over 1,500 bytes and replacing a still-present expired SQL row use confirmed transactions. A confirmed write in the same batch can delay the whole response. [See the deployed measurements](../bench/limiter/cache.md).
+
+**Ready values.** The operation returns the existing value or inserts and returns the supplied value atomically. Use either `ex` (seconds) or `px` (milliseconds). Omitting both gives the new entry no expiry. Hits preserve the original TTL, including for empty strings, zero, false and serialized null. Values follow the same serialization rules as SET and GET. For byte values pass `{ binary: true }` and use a WebSocket or binding for binary inputs. JSON-looking strings may decode as other types. Use one value shape per key.
 
 **Loaders.** Pass a zero-argument function to run application code only on a miss. The function can return a value or a promise. It runs in the caller, outside the database transaction. Concurrent requests for one key share a temporary lease across all transports. The TTL begins at insertion. A concurrent live value wins. Deleting the key, even while absent, or flushing the database invalidates an outstanding fill. With no current value, a stale commit fails with `ERR cache fill lease lost`. Loaders are unavailable in pipelines and transactions.
 
 - `leaseMs` defaults to 10,000 and accepts 1 through 60,000. Allow for the network trip to commit. `waitTimeoutMs` defaults to the lease length and bounds waiting behind another loader. Zero fails immediately on contention. Set a separate timeout on the origin request. A timed-out caller cannot stop arbitrary loader work already in progress.
-- A throw or timeout attempts to release the lease. A disconnect, eviction or restart can lead to another load. Use side-effect-free loaders. Only the completed cache entry is durable. A lost commit reply is never replayed automatically.
+- A throw or timeout attempts to release the lease. A disconnect, eviction or restart can lead to another load. The lease lives in memory even in strict mode. A lost commit reply is never replayed automatically.
 - A direct native binding call waits for notification inside the object. SDK calls use one claim on a hit, a claim and commit on a normal miss, and bounded backoff during contention. These steps reuse the same RPC session with `fromBinding`. WebSocket or REST attempts can incur additional request charges. The object holds up to 1,024 claims and 1,024 waiting native calls. Loader keys must fit 4,096 bytes. No periodic task runs for these leases.
 
 **Wire protocol.** Use these forms over RESP or send the arguments as a JSON command array to REST. The SDK maps integer flags to its public results.
@@ -67,9 +77,9 @@ The counter is a Redis string with a TTL. `GET`, `PTTL` and `DEL` inspect and re
 | Command | Reply |
 | --- | --- |
 | `RATELIMIT key limit windowMs [cost] [STRICT]` | `[allowed, limit, remaining, reset]` |
-| `GETORSET key value [EX seconds or PX milliseconds]` | `[inserted, value]` |
-| `CACHE.FILL key CLAIM leaseMs` | `[0, hit]`, `[1, token]` or `[2, remainingMs]` |
-| `CACHE.FILL key COMMIT token value [EX seconds or PX milliseconds]` | `[inserted, value]` |
+| `GETORSET key value [EX seconds or PX milliseconds] [STRICT]` | `[inserted, value]` |
+| `CACHE.FILL key CLAIM leaseMs [STRICT]` | `[0, hit]`, `[1, token]` or `[2, remainingMs]` |
+| `CACHE.FILL key COMMIT token value [EX seconds or PX milliseconds] [STRICT]` | `[inserted, value]` |
 | `CACHE.FILL key RELEASE token` | 1 for a matching live owner, otherwise 0 |
 
 The SDK manages `CACHE.FILL` internally. It is disallowed in MULTI. None of the three commands requires Lua.

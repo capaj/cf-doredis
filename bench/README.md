@@ -8,7 +8,7 @@ For **cf-doredis RPC versus Upstash REST from deployed Cloudflare Workers**, sta
 
 The [Ashburn write benchmark](writes/README.md) compares raw SQLite, storage confirmation, SET EX, automatic batching and transactions on the same object. It separately measures HTTP response latency with an awaited or background cache fill.
 
-The [rate-limit benchmark](limiter/README.md) compares default and strict SDK decisions on one SQLite-backed object, alongside direct SQL and KV controls. It measures the decision and the remaining time to confirm storage separately, then checks eight bursts against the same fixed-window policy.
+The [rate-limit benchmark](limiter/README.md) compares default and strict SDK decisions on one SQLite-backed object, alongside direct SQL and KV controls. It measures the decision and the remaining time to confirm storage separately, then checks eight bursts against the same fixed-window policy. The [getOrSet benchmark](limiter/cache.md) uses the same harness for cache fills and hits.
 
 The [same-app benchmark](embedded/README.md) compares two deployed Workers calling one shared cf-doredis object. It isolates the effect of packaging, public REST, direct bindings and moving dependent reads into a single method.
 

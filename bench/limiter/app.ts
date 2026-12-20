@@ -3,7 +3,9 @@ import { asBytes } from "../../src/store";
 import { decodeUtf8, encodeUtf8 } from "../../src/types";
 import { locationCodes } from "../duel/location";
 import { checkWindow, type Counter } from "./kv";
-import { bursts, concurrency, quota, rounds, trials, type Burst, type Row, type Trial } from "./cases";
+import {
+  bursts, cacheTrials, concurrency, quota, rounds, trials, type Burst, type CacheRow, type CacheTrial, type Row, type Trial,
+} from "./cases";
 
 type Env = { DATABASE: DurableObjectNamespace<LimiterDB>; BENCH_TOKEN: string };
 const windowMs = 900_000;
@@ -12,6 +14,15 @@ const sdk = (trial: Trial) => ["sdk", "fast", "fresh", "switch", "fastDenied"].i
 
 export class LimiterDB extends RedisDO {
   locate() { return locationCodes(); }
+
+  async verifyCache(key: string) {
+    const start = performance.now();
+    await this.ctx.storage.sync();
+    const syncMs = performance.now() - start;
+    const row = this.store.liveString(encodeUtf8(key));
+    if (!row?.expire_at) throw new Error("Missing cache entry or deadline");
+    return {syncMs, reset: row.expire_at, value: decodeUtf8(asBytes(row.val)), fast: !!row.kv};
+  }
 
   async kvLimit(key: string, options: RateLimitOptions, trial: Trial) {
     const invoke = () => checkWindow(this.ctx.storage, key, options, trial !== "confirmed");
@@ -45,6 +56,24 @@ export class LimiterDB extends RedisDO {
   }
 }
 
+async function measureCache(stub: DurableObjectStub<LimiterDB>, trial: CacheTrial, id: string, index: number) {
+  const hit = trial.startsWith("hit");
+  const strict = trial.endsWith("Strict");
+  const key = [id, trial, hit ? 0 : index].join(":");
+  const value = key.padEnd(1024, "x");
+  const options = { px: windowMs, strict };
+  let calls = 0;
+  const load = async () => { calls++; return value };
+  using client = Redis.fromBinding(stub);
+  const start = performance.now();
+  const result = await client.getOrSet(key, trial.startsWith("value") ? value : load, options);
+  const ms = performance.now() - start;
+  const state = await stub.verifyCache(key);
+  if (result !== value || state.value !== value || state.fast === strict ||
+      calls !== Number(trial.startsWith("loader") || (hit && index === 0))) throw new Error("Unexpected cache fill");
+  return {ms, syncMs: state.syncMs, reset: state.reset, calls};
+}
+
 async function measure(stub: DurableObjectStub<LimiterDB>, trial: Trial, key: string, index: number) {
   const denied = trial.endsWith("Denied");
   const options = { limit: denied ? 1 : rounds + 1, windowMs, strict: strict(trial) || (trial === "switch" && index > 0) };
@@ -65,7 +94,7 @@ export default {
   async fetch(request, env) {
     if (!env.BENCH_TOKEN || request.method !== "POST" ||
         request.headers.get("authorization") !== "Bearer " + env.BENCH_TOKEN) return new Response(null, {status: 403});
-    const match = /^\/(\d)\/(locate|round|burst)\/([a-f0-9]{8})\/(\d{1,2})$/.exec(new URL(request.url).pathname);
+    const match = /^\/(\d)\/(locate|round|burst|cache)\/([a-f0-9]{8})\/(\d{1,2})$/.exec(new URL(request.url).pathname);
     if (!match) return new Response(null, {status: 404});
     const [, slot, action, id, n] = match;
     const name = "limiter-" + slot;
@@ -74,6 +103,14 @@ export default {
     if (action === "locate") {
       const [worker, object] = await Promise.all([locationCodes(), stub().locate()]);
       return Response.json({ name, worker, object });
+    }
+    if (action === "cache" && index <= rounds) {
+      const row = {} as CacheRow;
+      for (let i = 0; i < cacheTrials.length; i++) {
+        const trial = cacheTrials[(index + i) % cacheTrials.length]!;
+        row[trial] = await measureCache(stub(), trial, id!, index);
+      }
+      return Response.json(row);
     }
     if (action === "burst" && index < bursts) {
       const key = id + ":burst:" + index;

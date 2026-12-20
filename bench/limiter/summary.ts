@@ -1,15 +1,16 @@
 import { strict as assert } from "node:assert";
-import { bursts, concurrency, quota, rounds, trials, type Burst, type Row, type Trial } from "./cases";
+import {
+  bursts, cacheTrials, concurrency, quota, rounds, trials, type Burst, type CacheRow, type Row, type Trial,
+} from "./cases";
 
 type Codes = { trace: string; cf: string };
 type Location = { name: string; worker: Codes; object: Codes; placement: string };
-type Run = {
+type Run<T> = {
   started: string;
   finished: string;
   before: Location;
   after: Location;
-  observations: Row[];
-  checks: Burst[];
+  observations: T[];
 };
 
 const labels: Record<Trial, string> = {
@@ -34,8 +35,8 @@ function times(ms: number[]) {
   return [0.5, 0.95].map(p => ms[Math.ceil(p * ms.length) - 1]).join(" / ");
 }
 
-export function summary(run: Run) {
-  const { before, after, observations, checks } = run;
+function validateRun(run: Run<unknown>) {
+  const { before, after, observations } = run;
   assert(Date.parse(run.started) < Date.parse(run.finished));
   assert.deepEqual(before, after);
   assert.match(before.name, /^limiter-\d$/);
@@ -43,6 +44,30 @@ export function summary(run: Run) {
   assert.deepEqual(before.worker, { trace: "IAD", cf: "IAD" });
   assert.deepEqual(before.object, before.worker);
   assert.equal(observations.length, rounds);
+}
+
+export function cacheSummary(run: Run<CacheRow>) {
+  validateRun(run);
+  const lines = ["| SDK operation | Mode | Latency (ms) | Follow-up sync (ms) |", "| --- | --- | ---: | ---: |"];
+  for (const trial of cacheTrials) {
+    const samples = run.observations.map(row => row[trial]);
+    const loader = trial.startsWith("loader");
+    const hit = trial.startsWith("hit");
+    for (const sample of samples) {
+      assert.equal(sample.calls, Number(loader));
+      assert(sample.reset > Date.parse(run.finished));
+      if (hit) assert.equal(sample.reset, samples[0]!.reset);
+    }
+    const label = hit ? "Cache hit" : loader ? "Loader miss" : "Ready value miss";
+    const mode = trial.endsWith("Strict") ? "Strict" : "Default";
+    lines.push(`| ${label} | ${mode} | ${times(samples.map(v => v.ms))} | ${times(samples.map(v => v.syncMs))} |`);
+  }
+  return lines.join("\n");
+}
+
+export function summary(run: Run<Row> & { checks: Burst[] }) {
+  validateRun(run);
+  const { observations, checks } = run;
   assert.equal(checks.length, bursts);
   for (const check of checks) {
     assert.equal(check.used, quota);
@@ -72,6 +97,7 @@ export function summary(run: Run) {
 }
 
 if (import.meta.main) {
-  const file = Bun.argv[2] ?? import.meta.dir + "/../results/limiter-default.json";
-  console.log(summary(await Bun.file(file).json()));
+  const cache = Bun.argv[2] === "--cache";
+  const file = Bun.argv[cache ? 3 : 2] ?? import.meta.dir + "/../results/" + (cache ? "cache" : "limiter") + "-default.json";
+  console.log((cache ? cacheSummary : summary)(await Bun.file(file).json()));
 }

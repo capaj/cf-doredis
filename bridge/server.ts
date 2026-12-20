@@ -245,7 +245,8 @@ const keyspaceSection = (ctx: Ctx): readonly string[] => {
     .one();
   let n = expiring.n;
   let total = ((expiring.mean ?? 0) - ctx.now) * n;
-  for (const row of ctx.store.liveLimits()) {
+  for (const row of ctx.store.liveFastStrings()) {
+    if (row.expire_at === null) continue;
     n++;
     total += row.expire_at - ctx.now;
   }
