@@ -10,6 +10,9 @@ With cf-doredis, you deploy the database alongside your Worker and call it throu
 
 The embedded client also supports strings, hashes, lists, sets, sorted sets, TTLs, transactions and automatic batching. You can use it without a Redis server, database URL or credentials. Each database runs in [one location](#where-does-the-database-run), so [latency depends on placement](#benchmarks).
 
+- [Why choose cf-doredis over Upstash Redis?](docs/vs-upstash.md) Compare the cost of 10 million reads and see which calls were faster from a Cloudflare Worker.
+- [Why choose cf-doredis over Radish?](docs/vs-radish.md) Compare the binding, Redis client support and how much storage work each read and write triggers.
+
 Forked from [Dhravya/radish](https://github.com/Dhravya/radish/tree/98768e8124ca24ec3f76211daa45290392f6eefa). [MIT](LICENSE) © 2024 Dhravya Shah. The optional Lua build includes [additional third-party notices](lua/THIRD_PARTY.txt).
 
 ## Install in an existing Worker
