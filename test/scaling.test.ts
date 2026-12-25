@@ -241,6 +241,18 @@ describe("collection cardinality is maintained, not counted", () => {
     expect(server.sql.matching(readsTable("list"))).toEqual([]);
   });
 
+  test("a copy keeps the maintained count, so reading it never writes", () => {
+    const server = new Server();
+    server.run("hset", "h", "a", "1", "b", "2");
+    expect(server.number("copy", "h", "copy")).toBe(1);
+    server.sql.forget();
+    expect(server.number("hlen", "copy")).toBe(2);
+    expect(server.sql.matching((query) => !query.startsWith("SELECT"))).toEqual([]);
+    expect(server.number("hset", "copy", "c", "3")).toBe(1);
+    expect(server.storedCardinality("copy")).toBe(3);
+    expect(server.storedCardinality("h")).toBe(2);
+  });
+
   test("HLEN reports the maintained count without reading the hash table", () => {
     const server = new Server();
     for (let i = 0; i < 40; i++) server.run("hset", "h", `f${i}`, `v${i}`);

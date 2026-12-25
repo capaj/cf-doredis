@@ -224,6 +224,7 @@ export class Store {
   #pendingExpiry: number | null = null;
   #unconfirmedExpiry = false;
   #unconfirmed = false;
+  #reading = false;
   #commandTime: number | undefined;
 
   readonly tiered: boolean = false;
@@ -264,6 +265,12 @@ export class Store {
   unconfirmed<T>(run: () => T): T {
     this.#unconfirmed = true;
     try { return run() } finally { this.#unconfirmed = false }
+  }
+
+  /** Commands that only read hide expired keys inside this call. The alarm deletes them. */
+  reading<T>(run: () => T): T {
+    this.#reading = true;
+    try { return run() } finally { this.#reading = false }
   }
 
   expiresWithoutSql(key: Uint8Array): boolean {
@@ -416,7 +423,7 @@ export class Store {
     const row = this.#metaRow(key, nowMs);
     if (row === undefined) return "none";
     if (deadlineReached(row.expire_at, nowMs)) {
-      this.#purge(key, row.type, row);
+      if (!this.#reading) this.#purge(key, row.type, row);
       return "none";
     }
     return row.type as KeyType;
@@ -564,7 +571,6 @@ export class Store {
     type?: KeyType,
   ): ScanPage | typeof SCAN_CURSOR_EXPIRED {
     const limit = Math.max(1, Math.trunc(count));
-    this.#collectAbandonedCursors(cursor);
 
     let resumeAfter: Uint8Array | string | null = null;
     if (cursor !== CURSOR_EXHAUSTED) {
@@ -588,7 +594,7 @@ export class Store {
       examinedLast = row.position ?? key;
 
       if (deadlineReached(row.expire_at, nowMs)) {
-        if (!this.fastStrings?.isCursor(row.position)) expired.push({ key, type: row.type });
+        if (!this.#reading && !this.fastStrings?.isCursor(row.position)) expired.push({ key, type: row.type });
       } else if (
         (type === undefined || row.type === type) &&
         (pattern === null || matchGlob(pattern, key))
@@ -606,6 +612,7 @@ export class Store {
     }
 
     const id = cursor !== CURSOR_EXHAUSTED ? cursor : this.#mintNeverUsedCursorId();
+    this.#collectAbandonedCursors(id);
     this.#rememberPosition(id, examinedLast);
     return { cursor: id, keys };
   }

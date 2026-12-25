@@ -300,7 +300,7 @@ Deployed on Cloudflare with the Worker, objects and Upstash in Northern Virginia
 - Confirmation time depends on the object. Medians per object ranged from 9 to 24 ms, so 0.4.0's `expire()` took 10 ms in the previous entry and 23 ms here. Compare only interleaved runs.
 - The deployed objects counted four KV writes for SET, EXPIRE and another SET, and the same for INCR, EXPIRE and another INCR. 0.4.0 also used three SQL row writes for each sequence.
 - **Renewals cost one more write.** Moving a deadline to a different second takes three KV writes: the record, the new cleanup marker and the removal of the old one. Within the same second it takes one. Once 0.4.0 had moved a string to SQL, each renewal took two row writes.
-- **Open:** about 50 read commands, such as EXISTS and HGET, still open a transaction to clean up expired keys. If a fast write is pending they wait for it and hold other replies from that object. That explains the `exists()` row. In 0.4.0 the `expire()` call had already waited. Skipping the transaction when nothing has expired would fix it, but some of these commands write, for example SCAN.
+- About 50 read commands, such as EXISTS and HGET, still opened a transaction to clean up expired keys. If a fast write was pending they waited for it and held other replies from that object. That explains the `exists()` row. In 0.4.0 the `expire()` call had already waited. Fixed in 0.5.1 by [reads without waiting](#2026-12-25--reads-without-waiting).
 - The random Redis comparison now covers GETEX and all EXPIRE flags. Its new mix exposed a flaw in the test: Redis leaves ZRANGEBYLEX unspecified when scores differ. The 0.4.0 code failed the same way on other seeds. The generator now queries a set with equal scores.
 - Sixteen deliberately broken copies of the new code each failed at least one test. The temporary harness and raw samples are not in the repository. Deleted the Worker, confirmed that no namespaces remained and removed local credentials.
 
@@ -309,3 +309,37 @@ Deployed on Cloudflare with the Worker, objects and Upstash in Northern Virginia
 - Prepared the [npm release](https://www.npmjs.com/package/cf-doredis/v/0.5.0) and [GitHub release](https://github.com/capaj/cf-doredis/releases/tag/v0.5.0) of the two changes above. This is a minor version because `setex()`, `psetex()`, `expire()`, `getex()` and `persist()` now reply before confirmation by default.
 - The storage format is unchanged, so a database can move between 0.4.0 and 0.5.0 in either direction. A simulation restarted its databases 30,000 times on a random mix of both versions and ran 345,359 commands. Every reply matched databases that only used 0.5.0, and a cleanup alarm was always set in time.
 - Frozen install, strict TypeScript, 802 tests, local workerd integration, the Lua comparison and the packed consumer test passed. Redis 7.4.11 comparisons found no differences over 20,273 commands with the standard seeds and 100,567 with seeds 201 to 220, plus 33 exact checks each. The release archive also passed a clean npm install, init, Wrangler types, strict typecheck, dry run and local requests using the new options.
+
+## 2026-12-25 · Reads without waiting
+
+- All 55 read commands now run without a transaction, and so does a MULTI that only reads. They hide expired keys and leave deletion to the cleanup alarm. See [write acknowledgement](TECHNICAL.md#write-acknowledgement). In 0.5.0 their empty `transactionSync()` waited for a pending fast write and held every other reply from the object. A plain `SELECT` does neither, according to the workerd source.
+- Reads can now return a fast write before storage confirms it, as GET already did. If the object fails at that moment, the value can be lost after a caller has seen it.
+- Strict writes still never show early. On Cloudflare a second client sent `exists()` during a strict `set()` and `hget()` during an `hset()`, 128 times each. All 256 reads saw the new value and none replied before the write did.
+- SINTER, SUNION, SDIFF and SINTERCARD now ignore expired sets themselves. COPY keeps the size of a collection, so reading a copy no longer has to count and save it.
+
+Deployed on Cloudflare with the Worker, objects and Upstash in Northern Virginia. 0.5.0, the new build and Upstash ran in rotating order inside each request. The two builds then swapped databases, so each of the eight objects ran both. Every read directly followed a fast 256 B `set()` with an expiry. Collections held ten items of about 95 B. Each cell shows p50 / p95 / p99 in ms from 256 samples, with no failures.
+
+| Read after a fast `set()` | 0.5.0 | New | Upstash |
+| --- | ---: | ---: | ---: |
+| `exists()` | 17 / 23 / 25 | 3 / 5 / 6 | 5 / 7 / 15 |
+| `type()` | 16 / 21 / 22 | 2 / 4 / 5 | 5 / 7 / 12 |
+| `strlen()` | 16 / 22 / 23 | 2 / 4 / 6 | 5 / 7 / 12 |
+| `get()` and `exists()` in one `multi()` | 16 / 21 / 23 | 2 / 4 / 8 | 5 / 8 / 12 |
+| `hget()` | 17 / 22 / 24 | 2 / 4 / 7 | 5 / 8 / 16 |
+| `hgetall()` | 17 / 21 / 23 | 2 / 4 / 6 | 5 / 8 / 13 |
+| `lrange()` | 16 / 22 / 23 | 2 / 4 / 6 | 5 / 8 / 9 |
+| `smembers()` | 16 / 22 / 23 | 2 / 4 / 5 | 5 / 8 / 9 |
+| `zrange()` | 16 / 21 / 23 | 2 / 5 / 6 | 5 / 7 / 9 |
+| HSCAN that fits one page | 17 / 22 / 23 | 2 / 4 / 7 | 5 / 7 / 10 |
+| All ten | 16 / 22 / 24 | 2 / 4 / 6 | 5 / 7 / 11 |
+
+- The new build beat Upstash in 2,445 of the 2,560 pairs. With no write pending, both builds read in 2 to 3 ms median.
+- **Still waits:** SCAN, HSCAN, SSCAN and ZSCAN save their position in SQL when another page follows. Such a `scan()` took 20 ms median in both builds and 7 ms with Upstash, whose p95 was 94 ms. It also holds other replies from the object. An earlier run mixed these scans with the reads above, which raised the p99 of several reads to 16 to 20 ms. Keeping positions in KV would avoid the wait but changes the storage format.
+- Confirmation time depends on the object. In the first arrangement the new build's `scan()` looked 7 ms slower, and after the swap 6 ms faster. Swap builds between objects before comparing anything that waits for confirmation.
+- The storage format is unchanged. A random comparison ran 27 million command executions with moving time, restarts and late cleanup on 0.5.0, the new build and a database that switched between them at restarts. It found no differences in replies, alarms or stored contents. Expired strings now stay in KV until the alarm, so a strict SET that reuses the key updates it there. 0.5.0 could store it in SQL instead.
+- Each of 23 deliberately broken copies failed at least one test. 809 tests, the workerd, native and Lua checks, and the Redis 7.4.11 comparison over 20,273 commands pass. The temporary harness and raw samples are not in the repository. Deleted both Workers, confirmed that no namespaces remained and removed local credentials. Released in [0.5.1](#2026-12-25--cf-doredis-051).
+
+## 2026-12-25 · cf-doredis 0.5.1
+
+- Prepared the [npm release](https://www.npmjs.com/package/cf-doredis/v/0.5.1) and [GitHub release](https://github.com/capaj/cf-doredis/releases/tag/v0.5.1) of [reads without waiting](#2026-12-25--reads-without-waiting). The API and storage format are unchanged, so a database can move between 0.5.0 and 0.5.1 in either direction.
+- Frozen install, strict TypeScript, 809 tests, local workerd integration, the Lua comparison and the packed consumer test passed. Redis 7.4.11 comparisons found no differences over 20,273 commands with the standard seeds and 100,567 with seeds 201 to 220, plus 33 exact checks each. The release archive also passed a clean npm install, init, Wrangler types, strict typecheck, dry run and local requests that read right after fast writes.

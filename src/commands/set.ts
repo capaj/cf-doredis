@@ -47,13 +47,15 @@ const UNLIMITED_INTERSECTION = 0;
 
 type Operator = "INTERSECT" | "UNION" | "EXCEPT";
 
-const membersOf = (ctx: Ctx, key: Uint8Array): Uint8Array[] =>
-  ctx.sql
-    .exec<MemberRow>("SELECT member FROM sett WHERE key = ?", key)
-    .toArray()
-    .map((row) => asBytes(row.member));
+const membersOf = (ctx: Ctx, key: Uint8Array | null): Uint8Array[] =>
+  key === null
+    ? []
+    : ctx.sql
+        .exec<MemberRow>("SELECT member FROM sett WHERE key = ?", key)
+        .toArray()
+        .map((row) => asBytes(row.member));
 
-const memberIdentities = (ctx: Ctx, key: Uint8Array): Set<string> => {
+const memberIdentities = (ctx: Ctx, key: Uint8Array | null): Set<string> => {
   const ids = new Set<string>();
   for (const member of membersOf(ctx, key)) ids.add(byteKey(member));
   return ids;
@@ -62,7 +64,7 @@ const memberIdentities = (ctx: Ctx, key: Uint8Array): Set<string> => {
 const combineSets = (
   ctx: Ctx,
   operator: Operator,
-  keys: readonly Uint8Array[],
+  keys: readonly (Uint8Array | null)[],
 ): Uint8Array[] => {
   const first = keys[0];
   if (first === undefined) return [];
@@ -88,9 +90,8 @@ const combineSets = (
   return [...accumulated.keys()].sort().map((id) => accumulated.get(id)!);
 };
 
-const expectSets = (ctx: Ctx, keys: readonly Uint8Array[]): void => {
-  for (const key of keys) ctx.store.expectType(key, "set");
-};
+const liveSets = (ctx: Ctx, keys: readonly Uint8Array[]): (Uint8Array | null)[] =>
+  keys.map((key) => (ctx.store.expectType(key, "set") ? key : null));
 
 const isMember = (ctx: Ctx, key: Uint8Array, member: Uint8Array): boolean =>
   ctx.sql.exec("SELECT 1 FROM sett WHERE key = ? AND member = ?", key, member).toArray().length > 0;
@@ -181,8 +182,7 @@ const smove: Handler = (ctx, argv) => {
 const algebra =
   (operator: Operator): Handler =>
   (ctx, argv) => {
-    const keys = argv.slice(1);
-    expectSets(ctx, keys);
+    const keys = liveSets(ctx, argv.slice(1));
     return setReply(combineSets(ctx, operator, keys).map((member) => bulk(member)));
   };
 
@@ -190,10 +190,7 @@ const storeInto =
   (operator: Operator): Handler =>
   (ctx, argv) => {
     const dst = argv[1]!;
-    const keys = argv.slice(2);
-    expectSets(ctx, keys);
-
-    const members = combineSets(ctx, operator, keys);
+    const members = combineSets(ctx, operator, liveSets(ctx, argv.slice(2)));
 
     ctx.store.drop(dst);
     if (members.length === 0) return integer(0);
@@ -220,8 +217,7 @@ const sintercard: Handler = (ctx, argv) => {
     limit = Number(parsedLimit);
   }
 
-  expectSets(ctx, keys);
-  const shared = combineSets(ctx, "INTERSECT", keys).length;
+  const shared = combineSets(ctx, "INTERSECT", liveSets(ctx, keys)).length;
   return integer(limit === UNLIMITED_INTERSECTION ? shared : Math.min(shared, limit));
 };
 

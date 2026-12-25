@@ -198,8 +198,6 @@ export const elementScan = (
   extra: string | null,
   args: ScanArgs,
 ): { readonly cursor: number; readonly rows: readonly ScanElement[] } => {
-  collectIdleCursorsExcept(ctx, args.cursor);
-
   let resumeAfter: Uint8Array | null = null;
   if (args.cursor !== START_CURSOR) {
     const remembered = lastElementHandedOutBy(ctx, args.cursor);
@@ -227,6 +225,7 @@ export const elementScan = (
   }
 
   const id = args.cursor !== START_CURSOR ? args.cursor : mintCursorId(ctx);
+  collectIdleCursorsExcept(ctx, id);
   rememberPosition(ctx, id, lastExamined);
   return { cursor: id, rows };
 };

@@ -96,7 +96,7 @@ npx cf-doredis init --env staging
 
 ## Test a local package
 
-From a checkout with Bun and Node installed, run `bun install --frozen-lockfile` and `npm pack`. Install the resulting archive in your app with `npm install /path/to/cf-doredis-0.5.0.tgz`, then run the same `init` and `wrangler types` commands. The package ships ESM JavaScript and type declarations. It has no runtime npm dependencies.
+From a checkout with Bun and Node installed, run `bun install --frozen-lockfile` and `npm pack`. Install the resulting archive in your app with `npm install /path/to/cf-doredis-0.5.1.tgz`, then run the same `init` and `wrangler types` commands. The package ships ESM JavaScript and type declarations. It has no runtime npm dependencies.
 
 ## Run locally
 
@@ -135,9 +135,9 @@ The quota check and conditional catalog lookup use one [billable RPC session](ht
 
 ## Write durability
 
-**Upgrading?** Fast mode became the default for `set()`, `incr()`, `getOrSet()` and `rateLimit()` in 0.4.0. In 0.5.0 it also covers `setex()`, `psetex()`, and `expire()`, `getex()` and `persist()` on strings. The optional bridge follows the same defaults. Upgrade the client and the Durable Object together. Releases before 0.4.0 cannot read the [packed records](#choosing-a-storage-layout).
+**Upgrading?** Fast mode became the default for `set()`, `incr()`, `getOrSet()` and `rateLimit()` in 0.4.0. In 0.5.0 it also covers `setex()`, `psetex()`, and `expire()`, `getex()` and `persist()` on strings. Since 0.5.1 reads no longer wait for a fast write that is still being saved. The optional bridge follows the same defaults. Upgrade the client and the Durable Object together. Releases before 0.4.0 cannot read the [packed records](#choosing-a-storage-layout).
 
-Await each result. The operation runs atomically on the object, which can reply before storage confirms it. A failure during that interval can restore a stale value or its old expiry, repeat a counter number, cause another cache miss or grant the same allowance again.
+Await each result. The operation runs atomically on the object, which can reply before storage confirms it. Other requests see the new value right away. A failure during that interval can restore a stale value or its old expiry, repeat a counter number, cause another cache miss or grant the same allowance again.
 
 Use **`strict: true` on every write for a key** when losing an acknowledged write matters. Examples include locks, unique sequences and hard quotas. A strict cache hit waits for pending writes to the cached value and preserves its TTL.
 

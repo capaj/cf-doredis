@@ -1,6 +1,6 @@
 {
   "name": "cf-doredis",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Embedded Redis commands, rate limits and caching for Cloudflare Workers with SQLite Durable Objects",
   "license": "MIT",
   "repository": {

@@ -66,11 +66,12 @@ Set `strict: true` on every relevant operation for authoritative state. This inc
 - `set` retains `nx`, `xx`, `get`, `keepTtl`, `ex`, `px`, `exat` and `pxat`. A strict conditional SET that finds a fast value waits for pending writes, even when it leaves the value unchanged.
 - `incr` preserves the TTL, checks signed 64-bit overflow and returns a decimal string outside JavaScript's safe integer range.
 - The default uses the same object's KV API for keys up to 1,500 bytes. A changed SQL string moves to KV in a confirmed transaction on its first default write. Strict writes update a KV key in place and use SQL for a new key. See the [latency and storage measurements](../bench/limiter/strings.md).
-- Longer keys, collection replacements, registered WATCH clients, MULTI and Lua keep the confirmed transaction path. Separate commands such as `SETNX`, `INCRBY`, `DECR`, `MSET` and `DEL` also keep confirmed writes.
+- Longer keys, collection replacements, registered WATCH clients, a MULTI that writes and Lua keep the confirmed transaction path. Separate commands such as `SETNX`, `INCRBY`, `DECR`, `MSET` and `DEL` also keep confirmed writes.
 - `expire()`, `pexpire()`, `expireat()` and `pexpireat()` accept `nx`, `xx`, `gt` or `lt` in the options. The string form `expire(key, 60, "NX")` still works.
 - Expiry changes, including `persist()` and `getex()`, reply early for missing keys and for strings in KV. The value stays where it is. In [one warm deployment](../PROGRESS.md#2026-12-25--expiry-changes-without-waiting), `expire()` after `set()` took 3 ms median, versus 23 ms in 0.4.0 and 5 ms with Upstash.
 - Losing a fast expiry change leaves the key with its previous deadline, or none. A counter that should reset may then keep counting. `rateLimit()` and `set(key, value, { ex: 60 })` store the value and its deadline together, so they avoid that gap.
 - Expiry changes on hashes, lists, sets, sorted sets and strings in SQL still wait for confirmation. Queue `hset()` and `expire()` in one `multi()` to wait once instead of twice.
+- Since 0.5.1 reads don't wait for a pending fast write. In [one warm deployment](../PROGRESS.md#2026-12-25--reads-without-waiting), reads such as `exists()` and `hget()` right after a fast `set()` took 2 ms median, versus 16 ms in 0.5.0 and 5 ms with Upstash. A `scan()` page with more to follow saves its position and still waits.
 
 The optional bridge accepts a trailing `STRICT` on `SET`, `SETEX`, `PSETEX`, `INCR`, `GETEX`, `PERSIST`, `EXPIRE`, `PEXPIRE`, `EXPIREAT` and `PEXPIREAT`, as in `EXPIRE key seconds NX STRICT`. The default sends ordinary Redis syntax. The flag is a cf-doredis extension. Upgrade the object and the SDK together.
 

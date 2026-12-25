@@ -24,7 +24,6 @@ const CONNECTION_ONLY = new Set([
 
 const EXPIRY_COMMANDS = new Map([
   ["expire", 3], ["pexpire", 3], ["expireat", 3], ["pexpireat", 3], ["persist", 2], ["getex", 2],
-  ["ttl", 2], ["pttl", 2],
 ]);
 
 export class Executor {
@@ -68,7 +67,7 @@ export class Executor {
     return this.host.store.at(now, () => {
       if (!transactional) return run();
       try {
-        return this.atomically(run);
+        return this.transaction(names, run);
       } catch (cause) {
         this.host.store.rollback();
         return internalErrorFor(cause);
@@ -86,10 +85,10 @@ export class Executor {
       if (this.commands.get(name)?.write) this.#onWrite(name, argv, reply);
       return reply;
     };
-    if (insideTransaction) return run();
+    const reads = this.#reads(name);
+    if (insideTransaction) return reads ? store.reading(run) : run();
     try {
-      const readOnly = !store.tiered && (name === "get" || name === "mget" || name === "ping");
-      if (readOnly) return run();
+      if (reads) return store.reading(run);
       // transactionSync closes the output gate. KV writes submitted together before yielding are atomic.
       if (name === "ratelimit" && argv.length >= 4 && argv.length <= 5 && !strictFlag(argv, 4) &&
           !this.fills.has(argv[1]!) && !this.hasWatchers()) {
@@ -117,6 +116,12 @@ export class Executor {
       store.rollback();
       return internalErrorFor(cause);
     }
+  }
+
+  #reads(name: string) { return !this.host.store.tiered && !this.commands.get(name)?.write; }
+
+  protected transaction<T>(names: readonly string[], run: () => T): T {
+    return names.every(name => this.#reads(name)) ? run() : this.atomically(run);
   }
 
   protected atomically<T>(run: () => T): T {

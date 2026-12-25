@@ -81,8 +81,8 @@ export class MetaTable {
   transfer(from: Uint8Array, to: Uint8Array, position: Position | undefined, copy: boolean) {
     const prefix = position ? `id = ${ID}, ` : "";
     const query = copy
-      ? `INSERT INTO meta (${position ? "id, " : ""}key, type, val, expire_at)
-         SELECT ${position ? ID + ", " : ""}?, type, val, expire_at FROM meta`
+      ? `INSERT INTO meta (${position ? "id, " : ""}key, type, val, expire_at, card)
+         SELECT ${position ? ID + ", " : ""}?, type, val, expire_at, card FROM meta`
       : `UPDATE meta SET ${prefix}key = ?`;
     this.byKey(query, from, ...(position ?? []), to);
   }

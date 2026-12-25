@@ -902,7 +902,7 @@ export class SessionExecutor extends Executor {
     this.#publications = publications;
     this.#publicationBudget = MAX_RESPONSE_BYTES;
     try {
-      this.atomically(() => {
+      this.transaction(queued.map(argv => decodeUtf8(argv[0]!).toLowerCase()), () => {
         replies.length = 0;
         let remaining = MAX_RESPONSE_BYTES;
         for (const argv of queued) {

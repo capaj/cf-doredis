@@ -818,6 +818,46 @@ describe("connection identifiers", () => {
   });
 });
 
+describe("transactions", () => {
+  const counted = (tiered = false) => {
+    const world = new Fixture(tiered);
+    let transactions = 0;
+    const {sql} = world;
+    const atomically = sql.atomically.bind(sql);
+    sql.atomically = (run) => {
+      transactions++;
+      return atomically(run);
+    };
+    const peer = world.connect();
+    return async (...commands: string[]) => {
+      const before = transactions;
+      const reply = await world.send(peer, ...commands.map((line) => req(...line.split(" "))));
+      return [transactions - before, reply] as const;
+    };
+  };
+
+  test("reads and an EXEC of only reads need none, one write among them needs one", async () => {
+    const send = counted();
+    expect(await send("HSET h f v")).toEqual([1, ":1\r\n"]);
+    expect(await send("HGET h f", "EXISTS h", "HELLO 2", "TTL none", "NOPE")).toEqual([
+      0, expect.stringMatching(/^\$1\r\nv\r\n:1\r\n[^]*:-2\r\n-ERR unknown command/),
+    ]);
+    expect(await send("MULTI", "HGET h f", "PUBLISH c x", "SCARD h", "EXEC")).toEqual([
+      0, expect.stringMatching(/\*3\r\n\$1\r\nv\r\n:0\r\n-WRONGTYPE [^\r]*\r\n$/),
+    ]);
+    expect(await send("MULTI", "HGET h f", "HSET h f w", "HGET h f", "EXEC")).toEqual([
+      1, expect.stringMatching(/\*3\r\n\$1\r\nv\r\n:0\r\n\$1\r\nw\r\n$/),
+    ]);
+  });
+
+  test("a tiered store keeps one for every command", async () => {
+    const send = counted(true);
+    expect(await send("SET k v")).toEqual([1, "+OK\r\n"]);
+    expect(await send("GET k")).toEqual([1, "$1\r\nv\r\n"]);
+    expect((await send("MULTI", "EXISTS k", "EXEC"))[0]).toBe(1);
+  });
+});
+
 describe("failure boundaries", () => {
   test("a storage failure outside a transaction becomes an internal error", async () => {
     const world = new Fixture();
@@ -1175,6 +1215,16 @@ describe("atomic changes and watches", () => {
     expect(peer.take()).toBe("*-1\r\n");
     await world.executor.message(peer,req("GET","k"),NOW+20);
     expect(peer.take()).toBe("$-1\r\n");
+  });
+
+  test("an expired key that reads left in place does not dirty a new WATCH", async () => {
+    const world = new Fixture();
+    const peer = world.connect();
+    await world.send(peer,req("HSET","k","old","1"),req("PEXPIRE","k","20"));
+    for (const command of [["EXISTS","k"],["WATCH","k"],["MULTI"],["HSET","k","new","2"],["HGETALL","k"],["EXEC"]]) {
+      await world.executor.message(peer,req(...command),NOW+20);
+    }
+    expect(peer.take()).toBe(":0\r\n+OK\r\n+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n:1\r\n*2\r\n$3\r\nnew\r\n$1\r\n2\r\n");
   });
 
   test("failed conditional writes leave a watch clean", async () => {

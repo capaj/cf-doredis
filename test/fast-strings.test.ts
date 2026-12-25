@@ -1,13 +1,24 @@
 import { expect, test } from "bun:test";
 import { getOrSetCall, loadCache, rateLimitArgs } from "../sdk/native";
+import { registry } from "../src/commands";
 import { Executor } from "../src/executor";
 import { Expiry, GC_BATCH } from "../src/expiry";
 import { FastStrings } from "../src/fast-strings";
 import { keyHash } from "../src/meta";
 import { Meter } from "../src/meter";
+import type { SqlBinding, SqlRow, SqlRowShape } from "../src/schema";
 import { Store } from "../src/store";
 import { array, bulk, decodeUtf8, encodeUtf8, integer, type Reply } from "../src/types";
 import { FakeSqlStorage } from "./sqlite-adapter";
+
+class CountedSql extends FakeSqlStorage {
+  edits = 0;
+
+  override exec<T extends SqlRowShape = SqlRow>(query: string, ...bindings: SqlBinding[]) {
+    if (!/^\s*SELECT\b/i.test(query)) this.edits++;
+    return super.exec<T>(query, ...bindings);
+  }
+}
 
 class Storage {
   values = new Map<string, unknown>();
@@ -19,7 +30,7 @@ class Storage {
   fastPuts = 0;
   transactions = 0;
   reject = false;
-  readonly sql = new FakeSqlStorage();
+  readonly sql = new CountedSql();
 
   readonly kv: SyncKvStorage = {
     get: <T>(key: string) => this.values.get(key) as T | undefined,
@@ -349,6 +360,113 @@ test("a new expiry keeps a rate-limit counter counting and moves markers from ol
   expect(await run(2104, "GET", "legacy")).toEqual({kind: "null"});
   expect(await fire(3000)).toBe(3);
   expect(storage.values.size).toBe(0);
+});
+
+const READS = `GET s|MGET s q kept|STRLEN q|GETRANGE s 0 -1|SUBSTR q 0 -1|EXISTS s q h l set z|TOUCH h z|TYPE h|TTL h|PTTL s
+  |KEYS *|SCAN 0 COUNT 100|DBSIZE|RANDOMKEY|PING|ECHO hi|TIME
+  |HGET h a|HMGET h a x|HLEN h|HEXISTS h a|HKEYS h|HVALS h|HGETALL h|HSTRLEN h a|HRANDFIELD h 5|HSCAN h 0
+  |LLEN l|LRANGE l 0 -1|LINDEX l 0|LPOS l a
+  |SMEMBERS set|SISMEMBER set a|SMISMEMBER set a x|SCARD set|SRANDMEMBER set 5|SSCAN set 0
+  |SINTER set kept|SINTERCARD 2 kept set|SUNION kept set|SDIFF kept set
+  |ZSCORE z a|ZMSCORE z a x|ZCARD z|ZCOUNT z -inf +inf|ZRANK z b|ZREVRANK z a|ZRANDMEMBER z 5|ZSCAN z 0
+  |ZRANGE z 0 -1|ZREVRANGE z 0 -1|ZRANGEBYSCORE z 1 2|ZREVRANGEBYSCORE z 2 1|ZRANGEBYLEX z - +|ZREVRANGEBYLEX z + -`
+  .split("|").map(line => line.trim().split(" "));
+
+test("every read command replies without a transaction or a write and treats expired keys as missing", async () => {
+  expect(READS.map(([name]) => name!.toLowerCase()).sort())
+    .toEqual([...registry.values()].filter(spec => !spec.write).map(spec => spec.name).sort());
+  const {storage, run, fire, executor} = await start();
+  const empty = await start();
+  for (const db of [run, empty.run]) await db(1, "SADD", "kept", "a", "c");
+  await run(1, "SET", "s", "x", "PX", "500");
+  await run(1, "SET", "q", "x", "PX", "500", "STRICT");
+  for (const line of ["HSET h a 1 b 2", "RPUSH l a b", "SADD set a b", "ZADD z 1 a 2 b"]) {
+    const args = line.split(" ");
+    await run(1, ...args);
+    await run(1, "PEXPIRE", args[1]!, "500");
+  }
+  const work = () => [storage.transactions, storage.confirmed, storage.syncs, storage.fastPuts, storage.sql.edits];
+  const before = work();
+  for (const args of READS) {
+    const live = await run(500, ...args);
+    const missing = await empty.run(501, ...args);
+    expect([args, live.kind]).not.toEqual([args, "error"]);
+    if (!["PING", "ECHO", "TIME", "RANDOMKEY"].includes(args[0]!)) expect([args, live]).not.toEqual([args, missing]);
+    expect([args, await run(501, ...args)]).toEqual([args, missing]);
+  }
+  const batch = READS.map(args => args.map(encodeUtf8));
+  expect(executor.request(batch, 501, true)).toEqual(empty.executor.request(batch, 501, true));
+  expect(work()).toEqual(before);
+  executor.request([...batch, ["DEL", "none"].map(encodeUtf8)], 501, true);
+  expect(storage.transactions).toBe(before[0]! + 1);
+  expect(await fire(1000)).toBe(6);
+  for (const table of ["meta", "hash", "list", "sett", "zset"]) {
+    const rows = `SELECT count(*) AS n FROM ${table}`;
+    expect([table, storage.sql.exec(rows).one().n]).toEqual([table, empty.storage.sql.exec(rows).one().n]);
+  }
+  expect(storage.values.size).toBe(0);
+});
+
+test("a write that follows a read of an expired key starts from nothing", async () => {
+  const key = encodeUtf8("k");
+  for (const line of [
+    "HSET k old 1|EXISTS k|HLEN k|HSET k new 2|HGETALL k|HLEN k",
+    "HSET k old 1|EXISTS k|SADD k new|TYPE k|SMEMBERS k|DEL k|HSET k new 2|HGETALL k",
+    "RPUSH k old|LRANGE k 0 -1|RPUSH k new|LRANGE k 0 -1|LLEN k",
+    "SADD k old|TYPE k|SADD k new|SMEMBERS k|SCARD k",
+    "SADD k old|SMEMBERS k|SUNIONSTORE copy k|EXISTS copy|SADD k new|SUNION k copy",
+    "ZADD k 1 old|ZCARD k|ZADD k 2 new|ZRANGE k 0 -1|ZCARD k",
+    "SET k old|STRLEN k|APPEND k new|GET k|PTTL k",
+    "SET k 5|EXISTS k|INCR k|PTTL k|GET k",
+    "SET k 5 STRICT|EXISTS k|INCR k|PTTL k|GET k",
+    "SET k old STRICT|TTL k|HSET k new 2|HGETALL k",
+    "HSET k old 1|HLEN k|PERSIST k|EXPIRE k 9|EXISTS k|RENAME k copy|DBSIZE",
+  ]) {
+    const [create, ...commands] = line.split("|").map(part => part.split(" ").map(arg => arg === "k" ? key : encodeUtf8(arg)));
+    for (const transactional of [false, true]) {
+      const [used, fresh] = [await start(), await start()];
+      used.executor.request([create!, ["PEXPIRE", "k", "500"].map(encodeUtf8)], 1, false);
+      await used.expiry.flush();
+      const replies = [used, fresh].map(db => db.executor.request(commands, 501, transactional));
+      expect([line, replies[0]]).toEqual([line, replies[1]]);
+      await used.expiry.flush();
+      await used.fire(1000);
+      for (const command of [["DBSIZE"], ["KEYS", "*"], ["HGETALL", "k"], ["SMEMBERS", "k"]]) {
+        expect([line, await used.run(1001, ...command)]).toEqual([line, await fresh.run(1001, ...command)]);
+      }
+    }
+  }
+});
+
+test("SCAN commands store a cursor only when another page follows", async () => {
+  const {storage, run} = await start();
+  const members = Array.from({length: 12}, (_, i) => String(i));
+  for (const [command, key] of [["HSET", "h"], ["SADD", "set"], ["ZADD", "z"]]) await run(1, command!, key!, ...members);
+  const {transactions} = storage;
+  const cursors = () => storage.sql.exec("SELECT count(*) AS n FROM scan_cursor").one().n;
+  async function page(at: number, prefix: string, cursor: string, count: number) {
+    const reply = await run(at, ...prefix.split(" "), cursor, "COUNT", String(count));
+    if (reply.kind !== "array" || reply.value[0]?.kind !== "bulk" || reply.value[1]?.kind !== "array") throw new Error("Bad page");
+    return {cursor: decodeUtf8(reply.value[0].value), items: reply.value[1].value};
+  }
+  for (const prefix of ["SCAN", "HSCAN h", "SSCAN set", "ZSCAN z"]) {
+    const {edits} = storage.sql;
+    const whole = await page(2, prefix, "0", 100);
+    expect([prefix, whole.cursor, storage.sql.edits - edits]).toEqual([prefix, "0", 0]);
+    const first = await page(2, prefix, "0", 2);
+    expect(first.cursor).not.toBe("0");
+    expect(cursors()).toBe(1);
+    const rest = await page(70_000, prefix, first.cursor, 100);
+    expect([prefix, rest.cursor, ...first.items, ...rest.items]).toEqual([prefix, "0", ...whole.items]);
+    expect(cursors()).toBe(0);
+  }
+  const idle = await page(100_000, "SCAN", "0", 1);
+  await page(170_000, "HSCAN h", "0", 100);
+  expect(cursors()).toBe(1);
+  await page(170_000, "HSCAN h", "0", 2);
+  expect(cursors()).toBe(1);
+  expect(await run(170_000, "SCAN", idle.cursor)).toEqual({kind: "error", value: "ERR scan cursor expired"});
+  expect(storage.transactions).toBe(transactions);
 });
 
 test("SQL strings move once on successful default mutation, preserving TTL and 64-bit precision", async () => {
