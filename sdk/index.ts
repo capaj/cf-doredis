@@ -2,7 +2,7 @@ import { Client } from "./client.js";
 import { RpcTransport, type RedisBinding } from "./rpc.js";
 import type { BindingOptions as ClientOptions } from "./transport.js";
 
-export { Pipeline, type SetOptions, type WriteOptions } from "./client.js";
+export { Pipeline, type ExpireOptions, type SetOptions, type WriteOptions } from "./client.js";
 export { RedisError, TransportError } from "./protocol.js";
 export type { RedisBinding };
 export type BindingOptions = ClientOptions & {

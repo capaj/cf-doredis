@@ -1,8 +1,38 @@
-import { Redis, RedisDO } from "cf-doredis";
-export { RedisDO };
+import { Redis, RedisDO as EmbeddedRedisDO } from "cf-doredis";
+
+export class RedisDO extends EmbeddedRedisDO {
+  async stored() {
+    const { kv, sql } = this.ctx.storage;
+    const alarm = await this.ctx.storage.getAlarm();
+    return { alarm, kv: Array.from(kv.list()).length, rows: sql.exec("SELECT count(*) AS n FROM meta").one().n };
+  }
+}
 
 export default {
   async fetch(request, env) {
+    if (new URL(request.url).pathname === "/expiry") {
+      const stub = env.DATABASE.getByName("expiry");
+      using db = Redis.fromBinding(stub);
+      if (request.method === "POST") {
+        await Promise.all([
+          db.set("small", "x", {px: 200}), db.set("packed", new Uint8Array(1024), {px: 200}),
+          db.setex("later", 1, "x"), db.rateLimit("ip", {limit: 5, windowMs: 200}),
+          db.set("kept", "x", {px: 200}), db.incr("count"), db.set("session", "x", {ex: 60}),
+          db.multi().hset("hash", {a: 1}).pexpire("hash", 200).exec(),
+        ]);
+        const edits = [await db.persist("kept"), await db.pexpire("count", 200), await db.pexpire("ip", 300),
+          await db.getex("session", {px: 200}), await db.pexpire("packed", 300, {xx: true, strict: true}),
+          await db.pexpire("missing", 200)];
+        if (edits.join() !== "1,1,1,x,1,0") throw new Error("Unexpected expiry replies " + edits);
+      }
+      const deadline = Date.now() + 10_000;
+      let stored = await stub.stored();
+      while (stored.alarm !== null && Date.now() < deadline) {
+        await scheduler.wait(50);
+        stored = await stub.stored();
+      }
+      return Response.json({...stored, kept: await db.get("kept")});
+    }
     if (new URL(request.url).pathname === "/packed") {
       using db = Redis.fromBinding(env.DATABASE.getByName("packed"));
       const count = 128;
@@ -46,7 +76,8 @@ export default {
     }
     using db = Redis.fromBinding(env.DATABASE.getByName("embedded-checks"));
     const bytes = new Uint8Array(8_000_000).fill(255);
-    await db.set("large", bytes, {ex: 120});
+    await db.set("large", bytes);
+    if (await db.expire("large", 120) !== 1) throw new Error("Large value was not updated");
     const result = await db.getBuffer("large");
     if (result?.length !== bytes.length || result.some(x => x !== 255)) throw new Error("Binary mismatch");
     const writes = await db.multi().hset("h", {key: 1}).rpush("l", "b", "a")

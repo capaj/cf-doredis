@@ -104,6 +104,8 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
     assert.deepEqual(await measure("writes-strict", "strict SET, INCR, GET", 2), ["OK", 42, 42]);
     assert.deepEqual(await measure("writes-mixed", "mixed modes", 0, 0, 3), [43, 43, 51, 51]);
     assert.deepEqual(await measure("rewrite", "move TTL marker", 0, 0, 5), ["OK", 1, 2]);
+    assert.deepEqual(await measure("expiry", "separate expiry edits", 0, 0, 6), ["OK", 1, 2, 1, 0, 2, 0]);
+    assert.deepEqual(await measure("expiry-strict", "strict EXPIRE, INCR", 0, 0, 3), [1, 3]);
     const shared = await Promise.all(Array.from({length: 8}, () => rpc<{ran: boolean, value: string}>("shared")));
     assert.equal(shared.filter(r => r.ran).length, 1);
     assert.equal(new Set(shared.map(r => r.value)).size, 1);
@@ -137,7 +139,9 @@ async function check(endpoint: Endpoint, sessionsOnly = false) {
     try {
       const read = async (command: string) => new TextDecoder().decode(await watcher.send(command));
       for (const [command, expected] of [["SET writes 1 NX", "*1\r\n$2\r\n51\r\n"],
-                                        ["INCR writes", "*-1\r\n"], ["SET writes 4", "*-1\r\n"]] as const) {
+                                        ["INCR writes", "*-1\r\n"], ["SET writes 4", "*-1\r\n"],
+                                        ["EXPIRE writes 100 XX", "*1\r\n$1\r\n4\r\n"], ["GETEX writes", "*1\r\n$1\r\n4\r\n"],
+                                        ["EXPIRE writes 100", "*-1\r\n"], ["PERSIST writes", "*-1\r\n"]] as const) {
         assert.equal(await read("WATCH writes"), "+OK\r\n");
         assert.equal(await read("MULTI"), "+OK\r\n");
         assert.equal(await read("GET writes"), "+QUEUED\r\n");

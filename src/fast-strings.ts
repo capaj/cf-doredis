@@ -153,8 +153,7 @@ export class FastStrings {
     const names = Object.keys(puts);
     if (fast) {
       if (names.length) this.#pending.push(this.storage.put(puts, { allowUnconfirmed: true }));
-      if (deletes.length) this.#pending.push(this.storage.delete(deletes, { allowUnconfirmed: true }));
-      if (this.meter) this.meter.kvWrites += deletes.length;
+      if (deletes.length) this.#discard(deletes);
     } else {
       for (const name of names) this.storage.kv.put(name, puts[name]);
       for (const name of deletes) this.#delete(name);
@@ -183,6 +182,11 @@ export class FastStrings {
 
   #delete(name: string) {
     if (this.storage.kv.delete(name) && this.meter) this.meter.kvWrites++;
+  }
+
+  #discard(names: string[]) {
+    this.#pending.push(this.storage.delete(names, { allowUnconfirmed: true }));
+    if (this.meter) this.meter.kvWrites += names.length;
   }
 
   *entries(after?: string, limit = Infinity) {
@@ -251,8 +255,8 @@ export class FastStrings {
       const id = name.slice(EXPIRY.length + WIDTH);
       const key = decode(id);
       const current = this.#get(key, id);
-      if (current && markerTime(current) === deadline(name)) this.remove(key, current);
-      else this.#delete(name);
+      if (current && markerTime(current) === deadline(name)) this.remove(key, current, true);
+      else this.#discard([name]);
     }
     return due.length;
   }

@@ -15,6 +15,7 @@ import {
   type SqlValue,
 } from "./schema.js";
 import { GLOB_PATTERN_TOO_LONG, WRONGTYPE, fail } from "./errors.js";
+import { alarmTime } from "./expiry.js";
 import { MetaTable, type MetaRow, type Position } from "./meta.js";
 import type { FastStrings, FastValue, LimitCheck, FastWrite, StringCheck } from "./fast-strings.js";
 import { type KeyType, encodeUtf8 } from "./types.js";
@@ -190,6 +191,10 @@ const KEY_IS_ABSENT = null;
 type StoredMeta = MetaRow & { kv?: FastValue };
 const fastMeta = (kv: FastValue): StoredMeta => ({ type: "string", expire_at: kv.reset, kv });
 const fastBytes = (kv: FastValue) => kv.value ?? encodeUtf8(String(kv.used));
+const withDeadline = (kv: FastValue, reset: number | null): FastValue =>
+  reset === null ? { value: fastBytes(kv), reset }
+    : kv.value ? { value: kv.value, reset, gcAt: alarmTime(reset) }
+    : { used: kv.used, reset };
 
 interface KeyPageRow extends MetaRow {
   key: SqlValue | Uint8Array;
@@ -218,6 +223,7 @@ export class Store {
 
   #pendingExpiry: number | null = null;
   #unconfirmedExpiry = false;
+  #unconfirmed = false;
   #commandTime: number | undefined;
 
   readonly tiered: boolean = false;
@@ -253,6 +259,20 @@ export class Store {
   }
 
   get unconfirmedExpiry() { return this.#unconfirmedExpiry; }
+
+  /** Expiry commands on fast strings reply before confirmation inside this call. */
+  unconfirmed<T>(run: () => T): T {
+    this.#unconfirmed = true;
+    try { return run() } finally { this.#unconfirmed = false }
+  }
+
+  expiresWithoutSql(key: Uint8Array): boolean {
+    if (!this.fastStrings) return false;
+    const kv = this.fastStrings.get(key);
+    const row = kv ? fastMeta(kv) : this.meta.locate(key).row;
+    this.#remember(key, row);
+    return !!kv || !row;
+  }
 
   takeExpiry(): number | null {
     const at = this.#pendingExpiry;
@@ -329,7 +349,8 @@ export class Store {
   }
 
   liveString(key: Uint8Array): (StoredMeta & { val: SqlValue | Uint8Array }) | undefined {
-    const kv = this.fastStrings?.get(key);
+    const remembered = this.#memoizedKey === key && this.#memoizedAt === this.now();
+    const kv = remembered ? this.#memoizedRow?.kv : this.fastStrings?.get(key);
     if (!kv) return this.liveRow<{ val: SqlValue }>(key, this.stringColumn + " AS val");
     const meta = fastMeta(kv);
     this.#remember(key, meta);
@@ -479,7 +500,8 @@ export class Store {
       return true;
     }
     if (row?.kv) {
-      this.putString(key, fastBytes(row.kv), atMs, "string");
+      if (this.#unconfirmed && row.expire_at === atMs) return true;
+      this.putFastString(key, withDeadline(row.kv, atMs), this.#unconfirmed ? "fast" : "confirm", row.kv);
       return true;
     }
     this.meta.byKey("UPDATE meta SET expire_at = ?", key, atMs);
@@ -517,7 +539,11 @@ export class Store {
     return at === null ? next : Math.min(at, next ?? at);
   }
 
-  sweep(nowMs: number = this.now(), limit = Number.MAX_SAFE_INTEGER): number {
+  sweep(
+    nowMs: number = this.now(),
+    limit = Number.MAX_SAFE_INTEGER,
+    atomically = (run: () => void) => run(),
+  ): number {
     const expired: { key: Uint8Array; type: string }[] = [];
     for (const [key, type] of this.sql
       .exec(
@@ -527,7 +553,7 @@ export class Store {
       .raw()) {
       expired.push({ key: asBytes(key as SqlValue), type: type as string });
     }
-    for (const row of expired) this.#purge(row.key, row.type);
+    if (expired.length) atomically(() => { for (const row of expired) this.#purge(row.key, row.type); });
     return expired.length + (this.fastStrings?.sweep(nowMs, limit - expired.length) ?? 0);
   }
 
@@ -637,7 +663,7 @@ export class Store {
 
   #purge(key: Uint8Array, type: string, row?: StoredMeta): void {
     this.#remember(key, KEY_IS_ABSENT);
-    if (row?.kv) return this.fastStrings!.remove(key, row.kv);
+    if (row?.kv) return this.fastStrings!.remove(key, row.kv, this.#unconfirmed);
     this.meta.byKey("DELETE FROM meta", key);
 
     if (!this.tiered && type === "string") return;

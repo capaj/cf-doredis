@@ -589,6 +589,7 @@ const EDGE_CASE_VALUES = [
 const SCORES = ["0", "1", "-1", "2.5", "-3.25", "1e3", "inf", "-inf", "1000000"] as const;
 const INDEXES = ["0", "1", "-1", "-2", "2", "10", "-10"] as const;
 const COUNTS = ["1", "2", "0", "-1", "3"] as const;
+const TIMESTAMPS = ["4102444800", "4102444801", "7258118400"] as const;
 
 interface Gen {
   readonly rng: () => number;
@@ -620,6 +621,9 @@ const STRING_COMMANDS: readonly Family[] = [
   (g) => ["SETEX", g.pick(KEY_POOL), "100", g.pick(EDGE_CASE_VALUES)],
   (g) => ["GET", g.pick(KEY_POOL)],
   (g) => ["GETDEL", g.pick(KEY_POOL)],
+  (g) => ["GETEX", g.pick(KEY_POOL)],
+  (g) => ["GETEX", g.pick(KEY_POOL), g.pick(["EX", "EXAT"] as const), g.pick(TIMESTAMPS)],
+  (g) => ["GETEX", g.pick(KEY_POOL), g.pick(["PERSIST", "EX"] as const)],
   (g) => ["GETSET", g.pick(KEY_POOL), g.pick(EDGE_CASE_VALUES)],
   (g) => ["APPEND", g.pick(KEY_POOL), g.pick(EDGE_CASE_VALUES)],
   (g) => ["STRLEN", g.pick(KEY_POOL)],
@@ -742,9 +746,12 @@ const ZSET_COMMANDS: readonly Family[] = [
     g.pick(["-inf", "0", "(1"] as const),
     g.pick(["+inf", "3", "(2"] as const),
   ],
+  // Redis leaves lexicographic ranges unspecified when scores differ, so this key only holds one score.
+  (g) => ["ZADD", "lex", "0", g.pick(MEMBER_POOL), "0", g.pick(MEMBER_POOL)],
+  (g) => ["ZREM", "lex", g.pick(MEMBER_POOL)],
   (g) => [
     "ZRANGEBYLEX",
-    g.pick(KEY_POOL),
+    "lex",
     g.pick(["-", "[m1", "(m0"] as const),
     g.pick(["+", "[m4", "(m5"] as const),
   ],
@@ -762,6 +769,12 @@ const PROBE_COMMANDS: readonly Family[] = [
   (g) => ["PTTL", g.pick(KEY_POOL)],
   (g) => ["EXISTS", g.pick(KEY_POOL), g.pick(KEY_POOL)],
   (g) => ["EXPIRE", g.pick(KEY_POOL), g.pick(["100", "1000"] as const)],
+  (g) => ["EXPIRE", g.pick(KEY_POOL), "500", g.pick(["NX", "XX", "nx", "BAD"] as const)],
+  (g) => ["EXPIRE", g.pick(KEY_POOL), g.pick(["0", "-1", "9223372036854775807"] as const)],
+  (g) => ["EXPIREAT", g.pick(KEY_POOL), g.pick(TIMESTAMPS)],
+  (g) => ["EXPIREAT", g.pick(KEY_POOL), g.pick(TIMESTAMPS), g.pick(["NX", "XX", "GT", "LT"] as const)],
+  (g) => ["PEXPIREAT", g.pick(KEY_POOL), g.pick(TIMESTAMPS) + "000", g.pick(["GT", "LT"] as const), "XX"],
+  (g) => ["PEXPIRE", g.pick(KEY_POOL), "200000", g.pick(["NX", "XX"] as const), g.pick(["GT", "NX"] as const)],
   (g) => ["PERSIST", g.pick(KEY_POOL)],
   (g) => ["DEL", g.pick(KEY_POOL)],
   (g) => ["UNLINK", g.pick(KEY_POOL)],
@@ -783,12 +796,12 @@ const ERROR_PATH_COMMANDS: readonly Family[] = [
 ];
 
 const FAMILIES: readonly (readonly [readonly Family[], number])[] = [
-  [STRING_COMMANDS, 22],
+  [STRING_COMMANDS, 25],
   [HASH_COMMANDS, 18],
   [LIST_COMMANDS, 18],
   [SET_COMMANDS, 16],
-  [ZSET_COMMANDS, 18],
-  [PROBE_COMMANDS, 8],
+  [ZSET_COMMANDS, 20],
+  [PROBE_COMMANDS, 11],
   [ERROR_PATH_COMMANDS, 3],
 ];
 

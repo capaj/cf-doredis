@@ -13,6 +13,8 @@ class Storage {
   values = new Map<string, unknown>();
   alarm: number | null = null;
   alarmModes: boolean[] = [];
+  alarmClears: boolean[] = [];
+  confirmed = 0;
   syncs = 0;
   fastPuts = 0;
   transactions = 0;
@@ -21,8 +23,8 @@ class Storage {
 
   readonly kv: SyncKvStorage = {
     get: <T>(key: string) => this.values.get(key) as T | undefined,
-    put: (key, value) => { this.values.set(key, value) },
-    delete: key => this.values.delete(key),
+    put: (key, value) => { this.confirmed++; this.values.set(key, value) },
+    delete: key => { this.confirmed++; return this.values.delete(key) },
     list: <T>({ prefix = "", start = "", startAfter = "", reverse, limit }: SyncKvListOptions = {}) => {
       const keys = [...this.values.keys()].filter(k => k.startsWith(prefix) && k >= start && k > startAfter).sort();
       return (reverse ? keys.reverse() : keys).slice(0, limit).map(k => [k, this.values.get(k)] as [string, T]);
@@ -38,6 +40,7 @@ class Storage {
 
   async delete(keys: string[], options: {allowUnconfirmed: true}) {
     expect(options.allowUnconfirmed).toBe(true);
+    if (this.reject) throw new Error("storage backpressure");
     return keys.filter(k => this.values.delete(k)).length;
   }
 
@@ -46,6 +49,10 @@ class Storage {
   async setAlarm(time: number, options?: {allowUnconfirmed: boolean}) {
     this.alarm = time;
     this.alarmModes.push(!!options?.allowUnconfirmed);
+  }
+  async deleteAlarm(options?: {allowUnconfirmed: boolean}) {
+    this.alarm = null;
+    this.alarmClears.push(!!options?.allowUnconfirmed);
   }
 
   atomic<T>(fn: () => T): T {
@@ -71,7 +78,7 @@ async function start(storage = new Storage()) {
   }
   async function fire(at: number) {
     storage.alarm = null;
-    const count = store.sweep(at, GC_BATCH);
+    const count = store.sweep(at, GC_BATCH, run => storage.atomic(run));
     await expiry.fired();
     return count;
   }
@@ -142,6 +149,205 @@ test("TTL refreshes reuse one cleanup marker within a second and keep exact mill
   expect(storage.alarm).toBeNull();
   await reboot.run(3010, "SET", "k", "2", "EX", "3");
   expect(await reboot.run(3011, "SET", "k", "x", "PXAT", "1", "GET")).toEqual(bulk("2"));
+  expect(storage.values.size).toBe(0);
+});
+
+test("SETEX and PSETEX share the fast path with SET and stay on it when mixed", async () => {
+  const {storage, run, meter} = await start();
+  expect(await run(1, "SETEX", "k", "5", "a")).toEqual({kind: "simple", value: "OK"});
+  await run(3, "SET", "k", "b", "EX", "5");
+  await run(4, "PSETEX", "k", "4500", "c");
+  expect(await run(5, "GET", "k")).toEqual(bulk("c"));
+  expect(storage.transactions).toBe(0);
+  expect(storage.fastPuts).toBe(3);
+  expect(await run(6, "PTTL", "k")).toEqual(integer(4498));
+  expect(storage.alarmModes).toEqual([true, true]);
+  expect(storage.values.size).toBe(2);
+  expect(meter.kvWrites).toBe(6);
+  for (const args of [["SETEX", "k", "0", "x"], ["PSETEX", "k", "junk", "x"], ["SETEX", "k", "5", "x", "junk"],
+    ["SETEX", "k", "5"], ["PSETEX", "k", "5", "x", "STRICT", "STRICT"]]) {
+    expect((await run(7, ...args)).kind).toBe("error");
+  }
+  expect(await run(8, "GET", "k")).toEqual(bulk("c"));
+  expect(storage.fastPuts).toBe(3);
+  expect(await run(4504, "GET", "k")).toEqual({kind: "null"});
+});
+
+test("strict SETEX waits for confirmation and the next default SETEX moves a SQL value once", async () => {
+  const {storage, run} = await start();
+  await run(1, "SETEX", "k", "5", "a", "STRICT");
+  expect(storage.values.size).toBe(0);
+  expect(storage.transactions).toBe(1);
+  expect(storage.alarmModes).toEqual([false]);
+  await run(2, "PSETEX", "k", "6000", "b");
+  expect(storage.transactions).toBe(2);
+  expect(storage.fastPuts).toBe(0);
+  await run(3, "SETEX", "k", "7", "c");
+  expect(storage.transactions).toBe(2);
+  expect(storage.fastPuts).toBe(1);
+  await run(4, "PSETEX", "k", "7000", "d", "strict");
+  expect(storage.transactions).toBe(3);
+  const reboot = await start(storage);
+  expect(await reboot.run(5, "GET", "k")).toEqual(bulk("d"));
+  expect(await reboot.run(6, "PTTL", "k")).toEqual(integer(6998));
+  await run(7, "SETEX", "literal", "5", "STRICT");
+  expect(await run(8, "GET", "literal")).toEqual(bulk("STRICT"));
+});
+
+test("separate expiry commands edit a fast value in place without waiting for confirmation", async () => {
+  const {storage, run, meter} = await start();
+  await run(1, "SET", "k", "1");
+  const steps: [writes: number, reply: Reply, ...args: string[]][] = [
+    [2, integer(1), "EXPIRE", "k", "5"],
+    [1, integer(2), "INCR", "k"],
+    [1, integer(1), "PEXPIRE", "k", "5500"],
+    [3, integer(1), "EXPIREAT", "k", "9"],
+    [0, integer(1), "EXPIREAT", "k", "9"],
+    [0, bulk("2"), "GETEX", "k", "PXAT", "9000"],
+    [3, bulk("2"), "GETEX", "k", "PX", "3000"],
+    [0, integer(2999), "PTTL", "k"],
+    [0, bulk("2"), "GETEX", "k"],
+    [2, integer(1), "PERSIST", "k"],
+    [0, integer(0), "PERSIST", "k"],
+    [0, integer(-1), "TTL", "k"],
+    [2, integer(1), "PEXPIREAT", "k", "7000"],
+    [1, {kind: "simple", value: "OK"}, "SET", "k", "3", "KEEPTTL"],
+  ];
+  for (const [i, [writes, reply, ...args]] of steps.entries()) {
+    const before = meter.kvWrites;
+    expect([args, await run(i + 2, ...args)]).toEqual([args, reply]);
+    expect([args, meter.kvWrites - before]).toEqual([args, writes]);
+  }
+  expect([storage.transactions, storage.confirmed, storage.syncs]).toEqual([0, 0, 0]);
+  expect(storage.alarmModes).toEqual([true, true]);
+  expect(storage.alarm).toBe(4000);
+  expect(storage.values.size).toBe(2);
+  const reboot = await start(storage);
+  expect(await reboot.fire(4000)).toBe(0);
+  expect(storage.alarm).toBe(7000);
+  expect(await reboot.run(6999, "GET", "k")).toEqual(bulk("3"));
+  expect(await reboot.run(7000, "GET", "k")).toEqual({kind: "null"});
+  expect(await reboot.fire(7000)).toBe(1);
+  expect(storage.values.size).toBe(0);
+  expect(storage.alarm).toBeNull();
+});
+
+test("expiry flags, missing keys and past deadlines need no transaction either", async () => {
+  const {storage, run} = await start();
+  await run(1, "SET", "k", "x");
+  for (const [reply, ...args] of [
+    [0, "EXPIRE", "k", "5", "XX"], [0, "EXPIRE", "k", "5", "GT"], [1, "EXPIRE", "k", "5", "NX"],
+    [0, "PEXPIRE", "k", "6000", "NX"], [0, "EXPIRE", "k", "6", "LT"], [1, "EXPIRE", "k", "6", "xx", "gt"],
+    [1, "EXPIREAT", "k", "4", "LT"], [0, "EXPIRE", "none", "5"], [0, "PERSIST", "none"],
+  ] as [number, ...string[]][]) expect([args, await run(2, ...args)]).toEqual([args, integer(reply)]);
+  expect(await run(2, "GETEX", "none", "EX", "5")).toEqual({kind: "null"});
+  expect(storage.fastPuts).toBe(4);
+  expect(await run(3999, "GET", "k")).toEqual(bulk("x"));
+  expect(await run(4000, "EXPIRE", "k", "5")).toEqual(integer(0));
+  expect(await run(4000, "TTL", "k")).toEqual(integer(-2));
+  expect(storage.values.size).toBe(0);
+  for (const args of [["EXPIRE", "k", "0"], ["PEXPIREAT", "k", "1", "LT"], ["GETEX", "k", "PXAT", "1"]]) {
+    await run(4001, "SET", "k", "x", "EX", "5");
+    expect(await run(4002, ...args)).toEqual(args[0] === "GETEX" ? bulk("x") : integer(1));
+    expect(storage.values.size).toBe(0);
+  }
+  expect([storage.transactions, storage.confirmed, storage.syncs]).toEqual([0, 0, 0]);
+  await run(4003, "SET", "k", "x");
+  storage.reject = true;
+  await expect(run(4004, "EXPIRE", "k", "5")).rejects.toThrow("storage backpressure");
+  await expect(run(4005, "EXPIRE", "k", "0")).rejects.toThrow("storage backpressure");
+});
+
+test("strict expiry commands wait for confirmation and keep the value on the fast path", async () => {
+  const {storage, run} = await start();
+  await run(1, "SET", "k", "1");
+  expect(await run(2, "EXPIRE", "k", "5", "NX", "STRICT")).toEqual(integer(1));
+  expect([storage.transactions, storage.confirmed, storage.syncs]).toEqual([1, 2, 1]);
+  expect(storage.alarmModes).toEqual([false]);
+  expect(await run(3, "INCR", "k")).toEqual(integer(2));
+  expect(storage.fastPuts).toBe(2);
+  for (const [i, [reply, ...args]] of ([
+    [integer(0), "EXPIRE", "k", "9", "NX", "strict"], [integer(0), "PERSIST", "none", "STRICT"],
+    [bulk("2"), "GETEX", "k", "STRICT"],
+  ] as [Reply, ...string[]][]).entries()) {
+    expect(await run(4, ...args)).toEqual(reply);
+    expect(storage.syncs).toBe(i + 2);
+  }
+  expect(storage.confirmed).toBe(2);
+  expect(await run(5, "PEXPIREAT", "k", "5002", "STRICT")).toEqual(integer(1));
+  expect(storage.confirmed).toBe(3);
+  expect(await run(6, "GETEX", "k", "PX", "9000", "STRICT")).toEqual(bulk("2"));
+  expect(await run(7, "PTTL", "k")).toEqual(integer(8999));
+  expect(await run(8, "PERSIST", "k", "STRICT")).toEqual(integer(1));
+  expect(storage.values.size).toBe(1);
+  for (const args of [["EXPIRE", "k", "5", "STRICT", "STRICT"], ["PERSIST", "k", "junk"], ["EXPIRE", "k", "STRICT"],
+    ["PERSIST", "k", "STRICT", "STRICT"], ["GETEX", "k", "STRICT", "EX", "5"], ["GETEX", "k", "EX", "STRICT"]]) {
+    expect((await run(9, ...args)).kind).toBe("error");
+  }
+  await run(10, "SET", "STRICT", "x", "EX", "5");
+  expect(await run(11, "PERSIST", "STRICT")).toEqual(integer(1));
+  expect(await run(12, "GETEX", "STRICT")).toEqual(bulk("x"));
+  expect(await run(13, "PTTL", "k")).toEqual(integer(-1));
+
+  await run(14, "EXPIRE", "k", "5");
+  const {confirmed} = storage;
+  expect(await run(15, "DEL", "k")).toEqual(integer(1));
+  expect(storage.confirmed - confirmed).toBe(2);
+});
+
+test("changing an expiry never moves a value between KV and SQL", async () => {
+  const {storage, run, store, executor} = await start();
+  const long = "x".repeat(1501);
+  await run(1, "SET", "strict", "x", "STRICT");
+  await run(1, "HSET", "hash", "f", "v");
+  await run(1, "SET", long, "x");
+  for (let i = 0; i < 2; i++) {
+    await run(1, "INCRBY", "sql", "5");
+    for (const key of ["strict", "hash", long, "sql"]) {
+      const before = storage.transactions;
+      expect(await run(2, "EXPIRE", key, "5")).toEqual(integer(1));
+      expect(storage.transactions - before).toBe(1);
+    }
+  }
+  expect(await run(3, "GETEX", "sql", "PERSIST")).toEqual(bulk("10"));
+  expect(storage.values.size).toBe(0);
+  expect(await run(3, "TTL", "hash")).toEqual(integer(5));
+
+  await run(4, "SET", "k", "x", "PX", "900");
+  const multi = [["EXPIRE", "k", "5"], ["PTTL", "k"], ["PERSIST", "k"], ["PTTL", "k"], ["GETEX", "k", "PX", "2000"]];
+  expect(executor.request(multi.map(args => args.map(encodeUtf8)), 5, true)).toEqual(
+    array([integer(1), integer(5000), integer(1), integer(-1), bulk("x")]));
+  expect(storage.values.size).toBe(2);
+  const confirmed = storage.confirmed;
+  for (const deadline of [null, 9000, 1]) {
+    expect(() => storage.atomic(() => {
+      store.expireAt(encodeUtf8("k"), deadline);
+      throw new Error("cancel");
+    })).toThrow("cancel");
+    store.rollback();
+  }
+  expect(storage.confirmed).toBeGreaterThan(confirmed);
+  expect(await run(6, "PTTL", "k")).toEqual(integer(1999));
+  expect(await run(2005, "GET", "k")).toEqual({kind: "null"});
+});
+
+test("a new expiry keeps a rate-limit counter counting and moves markers from older versions", async () => {
+  const {storage, run, fire} = await start();
+  await run(1, "RATELIMIT", "ip", "5", "100");
+  expect(await run(2, "PEXPIRE", "ip", "2000")).toEqual(integer(1));
+  expect(await run(3, "RATELIMIT", "ip", "5", "100")).toEqual(result(1, 5, 3, 2002));
+  const prefix = "cf-doredis:limit:v1:", id = btoa("legacy");
+  storage.values.set(prefix + "k:" + id, {value: encodeUtf8("40"), reset: 1234});
+  storage.values.set(prefix + "t:" + "1234".padStart(16, "0") + id, true);
+  expect(await run(4, "PEXPIRE", "legacy", "2100")).toEqual(integer(1));
+  expect(storage.values.size).toBe(4);
+  expect([storage.transactions, storage.confirmed]).toEqual([0, 0]);
+  expect(await fire(1000)).toBe(0);
+  expect(await run(2001, "RATELIMIT", "ip", "5", "100")).toEqual(result(1, 5, 2, 2002));
+  expect(await run(2002, "RATELIMIT", "ip", "5", "100")).toEqual(result(1, 5, 4, 2102));
+  expect(await run(2103, "GET", "legacy")).toEqual(bulk("40"));
+  expect(await run(2104, "GET", "legacy")).toEqual({kind: "null"});
+  expect(await fire(3000)).toBe(3);
   expect(storage.values.size).toBe(0);
 });
 
@@ -220,6 +426,16 @@ test("successful fast writes invalidate competing cache leases and failed condit
     await run(2, "SET", key, "ignored", "XX");
     expect(executor.fills.has(bytes)).toBe(true);
     await run(3, command, key, ...params);
+    expect(executor.fills.has(bytes)).toBe(false);
+  }
+  for (const args of [["EXPIRE", "a", "5"], ["PERSIST", "a"], ["GETEX", "a", "EX", "5"]]) {
+    const bytes = encodeUtf8("a");
+    executor.fills.claim(bytes, 4, 1000);
+    for (const unchanged of [["EXPIRE", "a", "-5", "GT"], ["GETEX", "a"], ["GETEX", "a", "STRICT"]]) {
+      await run(5, ...unchanged);
+      expect(executor.fills.has(bytes)).toBe(true);
+    }
+    await run(6, ...args);
     expect(executor.fills.has(bytes)).toBe(false);
   }
 });
@@ -512,6 +728,64 @@ test("four 1 KiB strings share a KV record and survive holes, growth and a cold 
   expect(storage.alarmModes).toEqual([]);
 });
 
+test("cleanup of fast keys never opens a transaction or waits for confirmation", async () => {
+  const {storage, run, fire, meter} = await start();
+  const [a, b, c] = neighbours as [string, string, string];
+  for (const key of [a, b]) await run(1, "SET", key, kib(key), "PX", "500");
+  await run(1, "SET", c, kib(c));
+  await run(1, "SET", "small", "x", "PX", "500");
+  await run(1, "SET", "later", "x", "PX", "5000");
+  await run(1, "RATELIMIT", "ip", "5", "500");
+  storage.values.set("cf-doredis:limit:v1:t:0000000000001000" + btoa("later"), true);
+  const writes = meter.kvWrites;
+  expect(await fire(1000)).toBe(5);
+  expect(meter.kvWrites - writes).toBe(9);
+  expect(storage.alarm).toBe(6000);
+  expect(await run(1001, "GET", c)).toEqual(bulk(kib(c)));
+  expect(await run(1001, "GET", "later")).toEqual(bulk("x"));
+  expect(storage.values.size).toBe(3);
+  expect(await fire(6000)).toBe(1);
+  expect(storage.alarm).toBeNull();
+  expect(storage.values.size).toBe(1);
+  expect(storage.alarmModes).toEqual([true, true]);
+  expect(storage.alarmClears).toEqual([true]);
+  expect([storage.transactions, storage.confirmed, storage.syncs]).toEqual([0, 0, 0]);
+});
+
+test("expired SQL rows still leave in one transaction and roll back together", async () => {
+  const {storage, run, store, expiry} = await start();
+  await run(1, "SET", "fast", "x", "PX", "500");
+  await run(1, "HSET", "hash", "a", "1", "b", "2");
+  await run(1, "PEXPIRE", "hash", "500");
+  await run(1, "SET", "strict", "x", "PX", "500", "STRICT");
+  const before = storage.transactions;
+  const rows = () => storage.sql.exec("SELECT (SELECT count(*) FROM meta) + (SELECT count(*) FROM hash) AS n").one().n;
+  const stored = rows();
+  expect(() => store.sweep(1000, GC_BATCH, run => storage.atomic(() => {
+    run();
+    throw new Error("cancel");
+  }))).toThrow("cancel");
+  expect(rows()).toBe(stored);
+  expect(store.sweep(1000, GC_BATCH, run => storage.atomic(run))).toBe(3);
+  await expiry.fired();
+  expect(storage.transactions - before).toBe(2);
+  expect(rows()).toBe(0);
+  expect(storage.values.size).toBe(0);
+  expect(storage.alarm).toBeNull();
+});
+
+test("a failed cleanup reaches the alarm so Cloudflare retries it", async () => {
+  const {storage, run, fire} = await start();
+  await run(1, "SET", "k", "x", "PX", "500");
+  storage.reject = true;
+  await expect(fire(1000)).rejects.toThrow("storage backpressure");
+  storage.reject = false;
+  const reboot = await start(storage);
+  expect(await reboot.run(1001, "GET", "k")).toEqual({kind: "null"});
+  expect(await reboot.fire(1002)).toBe(1);
+  expect(storage.values.size).toBe(0);
+});
+
 test("packed cache fills expire individually, including stale markers, renewals and strict writes", async () => {
   const {run, storage, meter} = await start();
   const a = neighbours[0]!, b = neighbours[1]!, c = neighbours[2]!, d = neighbours[3]!;
@@ -536,6 +810,23 @@ test("packed cache fills expire individually, including stale markers, renewals 
   expect(await cold.run(3001, "DBSIZE")).toEqual(integer(2));
   expect(await cold.run(3001, "DEL", c, d)).toEqual(integer(2));
   expect(storage.values.size).toBe(0);
+});
+
+test("a separate expiry on one packed value leaves its neighbours alone", async () => {
+  const {run, storage, meter} = await start();
+  const keys = neighbours.slice(0, 4);
+  const expiring = keys[1]!;
+  for (const key of keys) await run(1, "SET", key, kib(key));
+  expect(await run(2, "PEXPIRE", expiring, "500")).toEqual(integer(1));
+  expect(meter.kvWrites).toBe(6);
+  expect(storage.values.size).toBe(2);
+  const cold = await start(storage);
+  for (const key of keys) {
+    expect(await cold.run(502, "GET", key)).toEqual(key === expiring ? {kind: "null"} : bulk(kib(key)));
+  }
+  expect(await cold.fire(1000)).toBe(1);
+  expect(await cold.run(1001, "DBSIZE")).toEqual(integer(3));
+  expect(storage.values.size).toBe(1);
 });
 
 test("mixed SCAN resumes inside a group after deleting its previous member, even across a restart", async () => {

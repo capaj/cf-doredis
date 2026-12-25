@@ -8,6 +8,7 @@ export const alarmTime = (at: number) => Math.ceil(at / GC_RESOLUTION_MS) * GC_R
 interface AlarmStorage {
   getAlarm(): Promise<number | null>;
   setAlarm(time: number, options?: { allowUnconfirmed: boolean }): Promise<void>;
+  deleteAlarm(options?: { allowUnconfirmed: boolean }): Promise<void>;
 }
 
 export class Expiry {
@@ -37,11 +38,14 @@ export class Expiry {
     return alarm;
   }
 
-  fired() {
+  async fired() {
     this.#scheduled = null;
     this.#recovery = null;
     this.store.takeExpiry();
-    return this.#arm(this.store.nextExpiry());
+    const next = this.store.nextExpiry();
+    // Without a next alarm, Cloudflare clears this one with a write that holds replies.
+    const alarm = next === null ? this.storage.deleteAlarm({ allowUnconfirmed: true }) : this.#arm(next, true);
+    await Promise.all([this.store.fastStrings?.drain(), alarm]);
   }
 
   #arm(at: number | null, allowUnconfirmed = false) {

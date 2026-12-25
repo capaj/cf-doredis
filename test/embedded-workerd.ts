@@ -62,12 +62,16 @@ try {
     assert.deepEqual(await response.json(), {
       writes: [1, 2, 1, 1],
       reads: [{key: 1}, ["b", "a"], ["a"], -0.75, "9223372036854775807"],
-      stats: {connections: 1, messages: 5, commands: 1035},
+      stats: {connections: 1, messages: 6, commands: 1036},
     });
-    const fill = await fetch(new URL("/cache", checks.url));
+    const [fill, packed, expiry] = await Promise.all([
+      fetch(new URL("/cache", checks.url)),
+      fetch(new URL("/packed", checks.url), {method: "POST"}),
+      fetch(new URL("/expiry", checks.url), {method: "POST"}),
+    ]);
     assert.deepEqual(await fill.json(), {value: "kept", confirmed: "kept", calls: 1, ttl: -1});
-    const packed = await fetch(new URL("/packed", checks.url), {method: "POST"});
     assert.deepEqual(await packed.json(), {values: 128, scanned: 128, dbsize: 128});
+    assert.deepEqual(await expiry.json(), {alarm: null, kv: 1, rows: 0, kept: "x"});
   } finally {
     await checks.stop();
   }
@@ -77,6 +81,8 @@ try {
     assert.deepEqual(await hit.json(), {value: "kept", confirmed: "kept", calls: 0, ttl: -1});
     const packed = await fetch(new URL("/packed", restarted.url));
     assert.deepEqual(await packed.json(), {values: 128, scanned: 128, dbsize: 128});
+    const expiry = await fetch(new URL("/expiry", restarted.url));
+    assert.deepEqual(await expiry.json(), {alarm: null, kv: 1, rows: 0, kept: "x"});
   } finally {
     await restarted.stop();
   }

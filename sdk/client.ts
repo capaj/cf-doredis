@@ -12,9 +12,10 @@ type Deadline = { ex?: number; px?: number; exat?: number; pxat?: number };
 type ExpireFlag = "nx" | "xx" | "lt" | "gt";
 type Condition = ExpireFlag | Uppercase<ExpireFlag>;
 export type WriteOptions = {
-  /** Wait for durable storage confirmation. Defaults to false for SET and INCR. */
+  /** Wait for durable storage confirmation. Defaults to false. */
   strict?: boolean;
 };
+export type ExpireOptions = WriteOptions & Partial<Record<ExpireFlag, boolean>>;
 export type SetOptions = Deadline & WriteOptions & { keepTtl?: boolean; nx?: boolean; xx?: boolean; get?: boolean };
 type Score = { score: number; member: unknown };
 type ZAddOptions = Partial<Record<ExpireFlag | "ch" | "incr", boolean>>;
@@ -39,6 +40,12 @@ function confirmation(strict = false) {
   return strict ? ["STRICT"] : [];
 }
 
+function expiry(opts: Condition | ExpireOptions = {}) {
+  if (typeof opts === "string") return [opts];
+  const {strict, ...flags} = opts;
+  return [...options(flags), ...confirmation(strict)];
+}
+
 abstract class Commands<Chained extends boolean> {
   protected abstract submit<T>(call: Call): Chained extends true ? Pipeline : Promise<T>;
 
@@ -49,17 +56,19 @@ abstract class Commands<Chained extends boolean> {
   get<T = string>(key: Key) { return this.command<T | null>(["GET", key]); }
   getBuffer(key: Key) { return this.command<Uint8Array | null>(["GET", key], { binary: true }); }
   getdel<T = string>(key: Key) { return this.command<T | null>(["GETDEL", key]); }
-  getex<T = string>(key: Key, opts: Deadline & { persist?: boolean } = {}) {
-    return this.command<T | null>(["GETEX", key, ...options(opts)]);
+  getex<T = string>(key: Key, {strict, ...opts}: Deadline & WriteOptions & { persist?: boolean } = {}) {
+    return this.command<T | null>(["GETEX", key, ...options(opts), ...confirmation(strict)]);
   }
   getset<T = string>(key: Key, value: unknown) { return this.command<T | null>(["GETSET", key, value]); }
   set<T>(key: Key, value: T, {strict, ...opts}: SetOptions = {}) {
     return this.command<"OK" | T | null>(["SET", key, value, ...options(opts), ...confirmation(strict)]);
   }
-  setex(key: Key, seconds: number, value: unknown) {
-    return this.command<"OK">(["SETEX", key, seconds, value]);
+  setex(key: Key, seconds: number, value: unknown, {strict}: WriteOptions = {}) {
+    return this.command<"OK">(["SETEX", key, seconds, value, ...confirmation(strict)]);
   }
-  psetex(key: Key, ms: number, value: unknown) { return this.command<"OK">(["PSETEX", key, ms, value]); }
+  psetex(key: Key, ms: number, value: unknown, {strict}: WriteOptions = {}) {
+    return this.command<"OK">(["PSETEX", key, ms, value, ...confirmation(strict)]);
+  }
   setnx(key: Key, value: unknown) { return this.command<0 | 1>(["SETNX", key, value]); }
   mget<T extends unknown[] = (string | null)[]>(...keys: Key[] | [Key[]]) {
     return this.command<T>(["MGET", ...keys.flat()]);
@@ -80,19 +89,21 @@ abstract class Commands<Chained extends boolean> {
   exists(...keys: Key[]) { return this.command<number>(["EXISTS", ...keys]); }
   ttl(key: Key) { return this.command<number>(["TTL", key]); }
   pttl(key: Key) { return this.command<number>(["PTTL", key]); }
-  expire(key: Key, seconds: number, flag?: Condition) {
-    return this.command<0 | 1>(["EXPIRE", key, seconds, ...optional(flag)]);
+  expire(key: Key, seconds: number, opts?: Condition | ExpireOptions) {
+    return this.command<0 | 1>(["EXPIRE", key, seconds, ...expiry(opts)]);
   }
-  pexpire(key: Key, ms: number, flag?: Condition) {
-    return this.command<0 | 1>(["PEXPIRE", key, ms, ...optional(flag)]);
+  pexpire(key: Key, ms: number, opts?: Condition | ExpireOptions) {
+    return this.command<0 | 1>(["PEXPIRE", key, ms, ...expiry(opts)]);
   }
-  expireat(key: Key, at: number, flag?: Condition) {
-    return this.command<0 | 1>(["EXPIREAT", key, at, ...optional(flag)]);
+  expireat(key: Key, at: number, opts?: Condition | ExpireOptions) {
+    return this.command<0 | 1>(["EXPIREAT", key, at, ...expiry(opts)]);
   }
-  pexpireat(key: Key, at: number, flag?: Condition) {
-    return this.command<0 | 1>(["PEXPIREAT", key, at, ...optional(flag)]);
+  pexpireat(key: Key, at: number, opts?: Condition | ExpireOptions) {
+    return this.command<0 | 1>(["PEXPIREAT", key, at, ...expiry(opts)]);
   }
-  persist(key: Key) { return this.command<0 | 1>(["PERSIST", key]); }
+  persist(key: Key, {strict}: WriteOptions = {}) {
+    return this.command<0 | 1>(["PERSIST", key, ...confirmation(strict)]);
+  }
   type(key: Key) { return this.command<string>(["TYPE", key]); }
   rename(key: Key, dest: Key) { return this.command<"OK">(["RENAME", key, dest]); }
   keys(pattern: string) { return this.command<string[]>(["KEYS", pattern]); }

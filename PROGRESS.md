@@ -240,3 +240,72 @@ Reproduce with the [quick start](README.md) and [benchmark guide](bench/README.m
 ## 2026-12-21 · Read cost comparison
 
 - Replaced the table in the [Upstash guide](docs/vs-upstash.md#what-10-million-reads-could-cost) with a [monthly cost chart](assets/monthly-read-cost.svg). The chart uses the guide's 20 December estimates. Update the labels, bar lengths and text together when prices change.
+
+## 2026-12-25 · Expiring writes without waiting for cleanup
+
+- An older chart showed 27 ms for SET with expiry. That was 0.3.0 waiting for storage confirmation. Fast mode removed the wait in 0.4.0. Setting an expiry adds no measurable time: in one Ashburn run, SET with and without it both took 7 ms median, and moving the alarm on every SET made no measurable difference. An RPC call that touches no storage takes 6 ms, so the connection accounts for nearly all of the rest.
+- `setex()` and `psetex()` still waited for confirmation. They now share the fast path with `set()` and accept `strict: true`. This changes their default durability to match `set()`.
+- The cleanup alarm held every reply from the object while its deletions were confirmed. It now deletes KV entries without holding replies and awaits durability itself. See the [scheduler invariants](TECHNICAL.md#scheduler-invariants). Expired SQL rows still hold replies, because `sql.exec()` has no unconfirmed option.
+
+Deployed on Cloudflare, with the Worker, objects and Upstash in Northern Virginia. Times are p50 / p95 / p99 in ms.
+
+| Test | cf-doredis | Upstash | Samples each |
+| --- | ---: | ---: | ---: |
+| `setex()`, first command, before | 24 / 37 / 41 | 6 / 11 / 19 | 64 |
+| `setex()`, first command, after | 6 / 9 / 10 | 5 / 23 / 67 | 128 |
+| SET with expiry, first command | 6 / 11 / 17 | 6 / 18 / 49 | 128 |
+| SET with expiry after a GET in the same request | 2 / 4 / 5 | 6 / 11 / 15 | 128 |
+| Separate `expire()`, 0.4.0 | 10 / 12 / 13 | 5 / 7 / 10 | 128 |
+| Next `set()` after `expire()`, 0.4.0 | 10 / 13 / 13 | 5 / 8 / 9 | 128 |
+
+Upstash won 74 of the 128 pairs for SET as the first command, by 2 ms at the median. Its tail varied between runs, with p95 from 9 to 18 ms. Do not read the p95 gap as a stable advantage.
+
+| Reads around a cleanup of 20 keys | p50 / p95 / p99 | Slower than 10 ms |
+| --- | ---: | ---: |
+| No cleanup | 2 / 4 / 5 | 0.0% |
+| New cleanup | 2 / 4 / 5 | 0.0% |
+| New cleanup inside `transactionSync()` | 2 / 16 / 20 | 14.2% |
+| New cleanup, Cloudflare clears the alarm | 2 / 13 / 16 | 7.7% |
+
+- The cleanup variants ran interleaved on four objects, with 32 bursts and 1,056 reads each. A burst read one key every 2 ms or so, from 6 ms before the expiry second to 60 ms after it. 0.4.0 measured 2 / 14 / 18 ms in a separate run. The delay lasted one confirmation for each batch of up to 128 expired keys. A steady load of 800 SETs with a 2 second expiry showed no clear difference overall.
+- The temporary harness and raw samples are not in the repository. These are warm objects in one location. Lost cleanups and retries were tested with simulated failures, without a forced host outage.
+- `expire()` moved a fast value to SQL and the next default write moved it back, both confirmed. Fixed in the [next entry](#2026-12-25--expiry-changes-without-waiting).
+- Rejected by the project owner: a prototype kept one RPC session open per isolate and ran later requests through it. SET with expiry took 4 / 9 / 15 ms versus 6 / 8 / 18 for Upstash over 128 pairs. If the request that owns the session dies, the other requests' commands have an unknown result. The object also stays awake while the session is idle.
+- The workerd test now waits for a real alarm and checks that nothing is left after a restart. Deleted the temporary Worker, confirmed its namespace was gone and removed local credentials. The disposable Upstash database expires automatically. Released in [0.5.0](#2026-12-25--cf-doredis-050).
+
+## 2026-12-25 · Expiry changes without waiting
+
+- The project owner chose fast mode as the default for EXPIRE, PEXPIRE, EXPIREAT, PEXPIREAT, PERSIST and GETEX on strings in KV. These commands now edit the deadline in place, so they no longer move a value between KV and SQL. `strict: true` or a trailing `STRICT` waits for confirmation. See [write acknowledgement](TECHNICAL.md#write-acknowledgement).
+- TTL and PTTL skip the transaction for the same strings and for missing keys. Before that, `ttl()` right after a fast `set()` took 15 ms median because the empty transaction waited for the pending write.
+- Strings in SQL, hashes, lists, sets and sorted sets still wait for confirmation. One `multi()` with `hset()` and `expire()` waits once. Two separate calls wait twice.
+- A failure before confirmation leaves the previous deadline, or none.
+
+Deployed on Cloudflare with the Worker, objects and Upstash in Northern Virginia. 0.4.0, the new build and Upstash ran in rotating order inside each request. Each cell shows p50 / p95 / p99 in ms from 128 samples on four pairs of objects, with 256 B values and no failures.
+
+| Step | 0.4.0 | New | Upstash |
+| --- | ---: | ---: | ---: |
+| `expire()` after `set()` | 23 / 27 / 29 | 3 / 4 / 5 | 5 / 9 / 12 |
+| Next `set()` with expiry | 23 / 27 / 30 | 2 / 4 / 6 | 5 / 9 / 12 |
+| `expire()` after `incr()` | 23 / 26 / 28 | 3 / 5 / 9 | 5 / 10 / 13 |
+| Next `incr()` | 23 / 26 / 34 | 2 / 5 / 8 | 5 / 9 / 14 |
+| `getex()` with a new expiry | 23 / 28 / 32 | 3 / 5 / 8 | 5 / 9 / 11 |
+| `ttl()` after `expire()` | 3 / 17 / 21 | 2 / 4 / 6 | 6 / 11 / 13 |
+| `expire()` on a missing key | 3 / 23 / 25 | 2 / 4 / 6 | 5 / 7 / 8 |
+| `exists()` after the fast calls | 2 / 6 / 21 | 13 / 18 / 20 | 6 / 9 / 12 |
+| `expire()` on a hash | 22 / 25 / 29 | 21 / 24 / 25 | 5 / 8 / 11 |
+| `hset()` and `expire()` in one `multi()` | 23 / 27 / 28 | 22 / 26 / 27 | 6 / 7 / 8 |
+| `set()` as the first command | 7 / 16 / 51 | 7 / 10 / 15 | 5 / 8 / 42 |
+
+- The new `expire()` after `set()` beat Upstash in 126 of 128 pairs. Upstash still led on the first command of a request. A strict `expire()`, run separately, took 22 / 26 / 28 ms.
+- Confirmation time depends on the object. Medians per object ranged from 9 to 24 ms, so 0.4.0's `expire()` took 10 ms in the previous entry and 23 ms here. Compare only interleaved runs.
+- The deployed objects counted four KV writes for SET, EXPIRE and another SET, and the same for INCR, EXPIRE and another INCR. 0.4.0 also used three SQL row writes for each sequence.
+- **Renewals cost one more write.** Moving a deadline to a different second takes three KV writes: the record, the new cleanup marker and the removal of the old one. Within the same second it takes one. Once 0.4.0 had moved a string to SQL, each renewal took two row writes.
+- **Open:** about 50 read commands, such as EXISTS and HGET, still open a transaction to clean up expired keys. If a fast write is pending they wait for it and hold other replies from that object. That explains the `exists()` row. In 0.4.0 the `expire()` call had already waited. Skipping the transaction when nothing has expired would fix it, but some of these commands write, for example SCAN.
+- The random Redis comparison now covers GETEX and all EXPIRE flags. Its new mix exposed a flaw in the test: Redis leaves ZRANGEBYLEX unspecified when scores differ. The 0.4.0 code failed the same way on other seeds. The generator now queries a set with equal scores.
+- Sixteen deliberately broken copies of the new code each failed at least one test. The temporary harness and raw samples are not in the repository. Deleted the Worker, confirmed that no namespaces remained and removed local credentials.
+
+## 2026-12-25 · cf-doredis 0.5.0
+
+- Prepared the [npm release](https://www.npmjs.com/package/cf-doredis/v/0.5.0) and [GitHub release](https://github.com/capaj/cf-doredis/releases/tag/v0.5.0) of the two changes above. This is a minor version because `setex()`, `psetex()`, `expire()`, `getex()` and `persist()` now reply before confirmation by default.
+- The storage format is unchanged, so a database can move between 0.4.0 and 0.5.0 in either direction. A simulation restarted its databases 30,000 times on a random mix of both versions and ran 345,359 commands. Every reply matched databases that only used 0.5.0, and a cleanup alarm was always set in time.
+- Frozen install, strict TypeScript, 802 tests, local workerd integration, the Lua comparison and the packed consumer test passed. Redis 7.4.11 comparisons found no differences over 20,273 commands with the standard seeds and 100,567 with seeds 201 to 220, plus 33 exact checks each. The release archive also passed a clean npm install, init, Wrangler types, strict typecheck, dry run and local requests using the new options.

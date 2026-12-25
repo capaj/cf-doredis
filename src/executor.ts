@@ -22,6 +22,11 @@ const CONNECTION_ONLY = new Set([
   "publish", "subscribe", "unsubscribe", "psubscribe", "punsubscribe",
 ]);
 
+const EXPIRY_COMMANDS = new Map([
+  ["expire", 3], ["pexpire", 3], ["expireat", 3], ["pexpireat", 3], ["persist", 2], ["getex", 2],
+  ["ttl", 2], ["pttl", 2],
+]);
+
 export class Executor {
   readonly fills = new CacheFills();
   protected onMutation?: (name: string, argv: Command) => void;
@@ -92,14 +97,20 @@ export class Executor {
         if (fastLimit) return fastLimit.mode === "replaceSql" ? this.atomically(() => run({fastLimit})) : run({fastLimit});
       }
       const set = name === "set" && argv.length >= 3;
+      const setex = (name === "setex" || name === "psetex") && (argv.length === 4 || argv.length === 5);
       const incr = name === "incr" && (argv.length === 2 || argv.length === 3);
-      if ((set || incr || fastCacheCommand(name, argv)) && !this.hasWatchers()) {
-        const strict = (set && strictFlag(argv, 3)) || (incr && strictFlag(argv, 2));
+      if ((set || setex || incr || fastCacheCommand(name, argv)) && !this.hasWatchers()) {
+        const strict = strictFlag(argv, set ? 3 : setex ? 4 : incr ? 2 : Infinity);
         const fastString = store.prepareString(argv[1]!, strict);
         if (fastString) {
           const write = () => run({fastString});
           return fastString.mode === "fast" ? this.#withFills(write) : this.atomically(write);
         }
+      }
+      const required = EXPIRY_COMMANDS.get(name);
+      if (required && argv.length >= required && !strictFlag(argv, required) && !this.hasWatchers() &&
+          store.expiresWithoutSql(argv[1]!)) {
+        return this.#withFills(() => store.unconfirmed(run));
       }
       return this.atomically(run);
     } catch (cause) {
@@ -146,7 +157,7 @@ export class Executor {
         !flags.includes("XX") || reply.kind !== "null";
       return reply.kind !== "null";
     }
-    if (name === "getex" && argv.length === 2) return false;
+    if (name === "getex" && argv.length === (strictFlag(argv, 2) ? 3 : 2)) return false;
     if (reply.kind === "null") return false;
     if (reply.kind !== "integer" || reply.value !== 0n) return true;
     return !["del","unlink","persist","expire","expireat","pexpire","pexpireat",

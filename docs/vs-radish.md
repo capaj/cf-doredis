@@ -43,7 +43,7 @@ async function leaderboard(env: Env, playerId: string) {
 
 [`rateLimit()`](../sdk/README.md#native-rate-limits-and-cache-fills) checks and updates a fixed window atomically. A denial writes nothing. Concurrent misses for `board:top` can share one load. A restart can cause another load, so keep the loader safe to repeat.
 
-Starting in 0.4.0, these helpers, `set()` and `incr()` can reply before persistence finishes. A failure can lose a recent update. For a hard quota, use [`strict: true`](../README.md#write-durability) on every check.
+These helpers, `set()`, `incr()` and `expire()` on strings can reply before persistence finishes. A failure can lose a recent update. For a hard quota, use [`strict: true`](../README.md#write-durability) on every check.
 
 ## Why an expiring key changes the cost of reads
 

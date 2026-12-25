@@ -34,7 +34,7 @@ import {
   toI64,
 } from "../src/commands/spec.js";
 
-const DOREDIS_VERSION = "0.4.0";
+const DOREDIS_VERSION = "0.5.0";
 const REDIS_COMPATIBILITY_VERSION = "7.4.11";
 const REDIS_COMMAND_TOTAL = 250;
 const SERVER_NAME = "cf-doredis";

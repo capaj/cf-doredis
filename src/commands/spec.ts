@@ -103,8 +103,16 @@ export function strictFlag(argv: Command, required: number) {
   return argv.length > required && last?.length === 6 && upper(last) === "STRICT";
 }
 
+export function withoutStrict(ctx: Ctx, argv: Command, required: number): Command {
+  if (!strictFlag(argv, required)) return argv;
+  ctx.store.fastStrings?.confirmOnFlush();
+  return argv.slice(0, -1);
+}
+
+const TAKES_STRICT = new Set(["incr", "setex", "psetex", "persist"]);
+
 export function satisfiesArity({name, arity}: Pick<CommandSpec, "name" | "arity">, argv: Command) {
-  if (name === "incr" && argv.length === 3) return strictFlag(argv, 2);
+  if (argv.length === arity + 1 && TAKES_STRICT.has(name)) return strictFlag(argv, arity);
   return arity >= 0 ? argv.length === arity : argv.length >= -arity;
 }
 

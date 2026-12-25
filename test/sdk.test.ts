@@ -84,9 +84,31 @@ for (const transport of ["websocket", "rest"] as const) {
     expect(await redis.ttl("counter")).toBeGreaterThan(110);
     expect(await redis.multi().set("counter", 0, {strict: true}).incr("counter", {strict: true})
       .incr("counter").exec()).toEqual(["OK", 1, 2]);
+    expect(await redis.setex("page", 120, "a", {strict: true})).toBe("OK");
+    expect(await redis.pipeline().psetex("page", 90_000, "b").ttl("page").setex("page", 60, "c", {strict: false})
+      .get("page").exec()).toEqual(["OK", 90, "OK", "c"]);
+    expect(await redis.multi().setex("page", 30, "d", {strict: true}).ttl("page").exec()).toEqual(["OK", 30]);
+    expect(() => redis.setex("k", 1, "v", {strict: 1 as never})).toThrow(TypeError);
     expect(() => redis.set("k", "v", {strict: 0 as never})).toThrow(TypeError);
     expect(() => redis.incr("k", {strict: "false" as never})).toThrow(TypeError);
     expect(await redis.get("k")).toBeNull();
+  });
+
+  test(`${transport} takes expiry flags as a string or as options with strict`, async () => {
+    const redis = fixture().client({transport});
+    await redis.set("k", "v");
+    expect(await redis.expire("k", 100, "XX")).toBe(0);
+    expect(await redis.expire("k", 100, {nx: true, strict: true})).toBe(1);
+    expect(await redis.pexpire("k", 50_000, {xx: true, gt: true})).toBe(0);
+    expect(await redis.expireat("k", 4102444800, {gt: true, lt: false, strict: false})).toBe(1);
+    expect(await redis.pexpireat("k", 4102444800000, "lt")).toBe(0);
+    expect(await redis.getex("k", {ex: 60, strict: true})).toBe("v");
+    expect(await redis.multi().ttl("k").persist("k", {strict: true}).persist("k").getex("k", {strict: true}).ttl("k").exec())
+      .toEqual([60, 1, 0, "v", -1]);
+    await expect(redis.expire("k", 1, {nx: true, gt: true})).rejects.toThrow("not compatible");
+    expect(() => redis.expire("k", 1, {strict: 1 as never})).toThrow(TypeError);
+    expect(() => redis.persist("k", {strict: "yes" as never})).toThrow(TypeError);
+    expect(await redis.ttl("k")).toBe(-1);
   });
 
   test(`${transport} batches native limits and conditional fills without changing raw replies`, async () => {

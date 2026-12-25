@@ -46,6 +46,7 @@ import {
   spec,
   strictFlag,
   toLongDouble,
+  withoutStrict,
 } from "./spec.js";
 
 const MAX_EXPIRE_SECONDS = I64_MAX / 1000n;
@@ -305,7 +306,7 @@ const getdel: CommandSpec["handler"] = (ctx, argv) => {
 
 const getex: CommandSpec["handler"] = (ctx, argv) => {
   const key = argv[1] as Uint8Array;
-  const opts = parseStringOptions(argv, 2, "getex");
+  const opts = parseStringOptions(withoutStrict(ctx, argv, 2), 2, "getex");
   const deadline = absoluteDeadline(opts, "getex", ctx.now);
   const value = readString(ctx, key);
   if (value === null) return NULL;

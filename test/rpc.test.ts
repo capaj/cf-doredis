@@ -17,6 +17,7 @@ function fixture() {
   const expiry = new Expiry(store, {
     async getAlarm() { return null },
     async setAlarm() { control.alarms++ },
+    async deleteAlarm() {},
   });
   const run = (commands: Uint8Array[][], transaction = false) => executeBatch({executor, expiry}, commands, transaction);
   const binding: RedisBinding = {

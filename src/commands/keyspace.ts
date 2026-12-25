@@ -32,6 +32,7 @@ import {
   ONE_KEY,
   sameBytes,
   spec,
+  withoutStrict,
 } from "./spec.js";
 
 const INVALID_CURSOR = error("ERR invalid cursor");
@@ -260,7 +261,7 @@ const applyExpire = (
   basetime: number,
   inSeconds: boolean,
 ): Reply => {
-  const flags = parseExpireFlags(argv, 3);
+  const flags = parseExpireFlags(withoutStrict(ctx, argv, 3), 3);
   if (!("nx" in flags)) return flags;
 
   let when = argI64(argv[2] as Uint8Array);
@@ -292,8 +293,10 @@ const reportTtl = (ctx: Ctx, argv: Command, inMilliseconds: boolean): Reply => {
   return integer(Math.floor((remaining + HALF_SECOND_MS) / MS_PER_SECOND));
 };
 
-const persist: CommandSpec["handler"] = (ctx, argv) =>
-  integer(ctx.store.persist(argv[1] as Uint8Array) ? 1 : 0);
+const persist: CommandSpec["handler"] = (ctx, argv) => {
+  withoutStrict(ctx, argv, 2);
+  return integer(ctx.store.persist(argv[1] as Uint8Array) ? 1 : 0);
+};
 
 export const keyspaceCommands: readonly CommandSpec[] = [
   spec("del", -2, true, ALL_KEYS, del),

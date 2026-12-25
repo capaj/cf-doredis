@@ -37,6 +37,16 @@ export default {
         return Response.json(await redis.pipeline().set("refresh", 1, {ex: 300})
           .set("refresh", 2, {get: true, ex: 600}).get("refresh").exec());
       }
+      case "expiry": {
+        using redis = Redis.fromBinding(db);
+        const at = Math.floor(Date.now() / 1000) + 600;
+        return Response.json(await redis.pipeline().set("lease", 1).expireat("lease", at).incr("lease")
+          .expireat("lease", at).expire("lease", 60, "NX").getex("lease", {persist: true}).expire("absent", 60).exec());
+      }
+      case "expiry-strict": {
+        using redis = Redis.fromBinding(db);
+        return Response.json([await redis.expire("lease", 600, {strict: true}), await redis.incr("lease")]);
+      }
       case "session": {
         using redis = Redis.fromBinding(db);
         const [ok, id, quota] = await Promise.all([

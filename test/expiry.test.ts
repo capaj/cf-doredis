@@ -17,6 +17,7 @@ class Alarms {
     this.writes++;
     this.at = time;
   }
+  async deleteAlarm() { this.at = null }
 }
 
 async function start(sql = new FakeSqlStorage(), alarms = new Alarms()) {
@@ -34,7 +35,7 @@ async function start(sql = new FakeSqlStorage(), alarms = new Alarms()) {
   }
   async function fire(at: number) {
     alarms.at = null;
-    const count = store.sweep(at, GC_BATCH);
+    const count = store.sweep(at, GC_BATCH, run => sql.db.transaction(run)());
     await expiry.fired();
     return count;
   }

@@ -49,24 +49,30 @@ In the [Ashburn experiment](../bench/duel/first.md), a simulated 5 ms wait plus 
 
 ## SET and INCR
 
-Starting in 0.4.0, `set()` and `incr()` default to `strict: false`. Use the default for replaceable data or approximate counters. Each operation runs atomically, is visible immediately on the live object and can return before storage confirms persistence. A failure during this interval can lose a write. In particular, a counter can issue the same number again. Always await the reply.
+`set()` and `incr()` have defaulted to `strict: false` since 0.4.0. In 0.5.0 `setex()`, `psetex()`, `getex()`, `persist()` and the four `expire()` variants do too. Use the default for replaceable data or approximate counters. Each operation runs atomically, is visible immediately on the live object and can return before storage confirms persistence. A failure during this interval can lose a write. In particular, a counter can issue the same number again. Always await the reply.
 
 ```ts
 await redis.set("page", html, { ex: 300 })
 const views = await redis.incr("views")
+await redis.expire("views", 86_400, { nx: true })
 
 await redis.set("session:" + id, session, { ex: 3600, strict: true })
+const renewed = await redis.getex("session:" + id, { ex: 3600, strict: true })
 const sequence = await redis.incr("sequence", { strict: true })
 ```
 
-Set `strict: true` on every relevant operation for authoritative state. This includes `SET NX` used for coordination. Both commands accept the option on individual calls, automatic batches and pipelines. A strict write in a batch can delay the whole response. If the connection fails after submission, the command may have executed even in strict mode. The SDK never replays that batch.
+Set `strict: true` on every relevant operation for authoritative state. This includes `SET NX` used for coordination. All of these methods accept the option on individual calls, automatic batches and pipelines. A strict write in a batch can delay the whole response. If the connection fails after submission, the command may have executed even in strict mode. The SDK never replays that batch.
 
 - `set` retains `nx`, `xx`, `get`, `keepTtl`, `ex`, `px`, `exat` and `pxat`. A strict conditional SET that finds a fast value waits for pending writes, even when it leaves the value unchanged.
 - `incr` preserves the TTL, checks signed 64-bit overflow and returns a decimal string outside JavaScript's safe integer range.
 - The default uses the same object's KV API for keys up to 1,500 bytes. A changed SQL string moves to KV in a confirmed transaction on its first default write. Strict writes update a KV key in place and use SQL for a new key. See the [latency and storage measurements](../bench/limiter/strings.md).
-- Longer keys, collection replacements, registered WATCH clients, MULTI and Lua keep the confirmed transaction path. Separate commands such as `SETNX`, `SETEX`, `INCRBY`, `DECR`, `MSET` and `DEL` also keep confirmed writes.
+- Longer keys, collection replacements, registered WATCH clients, MULTI and Lua keep the confirmed transaction path. Separate commands such as `SETNX`, `INCRBY`, `DECR`, `MSET` and `DEL` also keep confirmed writes.
+- `expire()`, `pexpire()`, `expireat()` and `pexpireat()` accept `nx`, `xx`, `gt` or `lt` in the options. The string form `expire(key, 60, "NX")` still works.
+- Expiry changes, including `persist()` and `getex()`, reply early for missing keys and for strings in KV. The value stays where it is. In [one warm deployment](../PROGRESS.md#2026-12-25--expiry-changes-without-waiting), `expire()` after `set()` took 3 ms median, versus 23 ms in 0.4.0 and 5 ms with Upstash.
+- Losing a fast expiry change leaves the key with its previous deadline, or none. A counter that should reset may then keep counting. `rateLimit()` and `set(key, value, { ex: 60 })` store the value and its deadline together, so they avoid that gap.
+- Expiry changes on hashes, lists, sets, sorted sets and strings in SQL still wait for confirmation. Queue `hset()` and `expire()` in one `multi()` to wait once instead of twice.
 
-The optional bridge accepts trailing `STRICT` in `SET key value [options] STRICT` and `INCR key STRICT`. The default sends ordinary Redis syntax. The flag is a cf-doredis extension. Upgrade the object and the SDK together.
+The optional bridge accepts a trailing `STRICT` on `SET`, `SETEX`, `PSETEX`, `INCR`, `GETEX`, `PERSIST`, `EXPIRE`, `PEXPIRE`, `EXPIREAT` and `PEXPIREAT`, as in `EXPIRE key seconds NX STRICT`. The default sends ordinary Redis syntax. The flag is a cf-doredis extension. Upgrade the object and the SDK together.
 
 ## Native rate limits and cache fills
 

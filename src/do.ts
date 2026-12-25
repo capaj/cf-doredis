@@ -102,7 +102,10 @@ export class RedisDO extends DurableObject<Env> {
 
   override async alarm() {
     if (this.meter) this.meter.alarms++;
-    this.ctx.storage.transactionSync(() => this.store.sweep(Date.now(), GC_BATCH));
+    const { storage } = this.ctx;
+    // Only SQL rows need a transaction. Opening one holds replies until everything in this turn is confirmed.
+    this.store.sweep(Date.now(), GC_BATCH, run => storage.transactionSync(run));
     await this.expiry.fired();
+    await storage.sync();
   }
 }
